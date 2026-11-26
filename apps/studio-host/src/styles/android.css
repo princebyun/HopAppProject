@@ -1,0 +1,274 @@
+/* ============================================================================
+   Mobile & Tablet Responsive Adaptation
+   Target viewports:
+   - iPhone / Galaxy S25 Ultra / S26 Ultra (360px ~ 480px portrait, ~956px landscape)
+   - Galaxy Tab S11 / S11+ / S11 Ultra (800px ~ 960px portrait, 1280px ~ 1480px landscape)
+   ============================================================================ */
+
+/* Safe-area & IME insets (Android WindowInsets CSS vars + iOS env() fallback) */
+html[data-platform="android"] #studio-root {
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  padding-top: var(--android-inset-top, env(safe-area-inset-top, 0px));
+  padding-bottom: var(--android-inset-bottom, env(safe-area-inset-bottom, 0px));
+  padding-left: var(--android-inset-left, env(safe-area-inset-left, 0px));
+  padding-right: var(--android-inset-right, env(safe-area-inset-right, 0px));
+}
+
+/* Reclaim status-bar height on phones when virtual keyboard (IME) is open */
+@media (max-width: 767px) {
+  html[data-ime-open="true"] #status-bar {
+    display: none !important;
+  }
+}
+
+/* Hide desktop-only items on Android */
+html[data-platform="android"] .md-item[data-cmd="file:new-window"],
+html[data-platform="android"] .home-drop-hint {
+  display: none !important;
+}
+
+/* Prevent browser touch gesture interference when dragging ruler pins on tablets */
+#h-ruler,
+#v-ruler {
+  touch-action: none;
+}
+
+/* Horizontal touch scrolling on #icon-toolbar (keep #style-bar overflow: visible
+   so color palette / charfx / alignment dropdowns are never clipped). */
+html[data-platform="android"] #icon-toolbar {
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+html[data-platform="android"] #icon-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  #icon-toolbar {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  #icon-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tb-split-arrow {
+    min-width: 24px;
+    padding: 0 4px;
+  }
+
+  .md-item,
+  .md-sub,
+  .tb-split-item {
+    min-height: 36px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+}
+
+@media (max-width: 1023px) {
+  #style-bar {
+    width: 100%;
+    box-sizing: border-box;
+    overflow: visible;
+  }
+
+  #style-bar .sb-command-track {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+}
+
+/* Touch submenu (.md-sub.open) support across phones & Galaxy Tab S11 */
+.md-sub.open:not(.disabled)>.md-sub-panel {
+  display: block !important;
+}
+
+.shape-picker {
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+}
+
+/* Universal responsive modal dialog container across phones & tablets */
+.modal-overlay .dialog-wrap {
+  max-width: calc(100vw - 16px) !important;
+  max-height: calc(100dvh - var(--android-inset-top, 0px) - var(--android-inset-bottom, 0px) - 24px) !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-overlay .dialog-wrap>.dialog-body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.modal-overlay .dialog-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.modal-overlay .dialog-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* Narrow phones (iPhone, Galaxy S25 Ultra, S26 Ultra portrait <= 767px) */
+@media (max-width: 767px) {
+  #menu-bar {
+    height: 36px;
+    min-height: 36px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 0 4px;
+  }
+
+  #menu-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .menu-title {
+    padding: 6px 10px;
+  }
+
+  html[data-platform="android"] .menu-item.open>.menu-dropdown,
+  .menu-item.open>.menu-dropdown {
+    position: fixed;
+    top: calc(var(--android-inset-top, env(safe-area-inset-top, 0px)) + 36px);
+    left: max(8px, var(--android-inset-left, env(safe-area-inset-left, 8px)));
+    right: max(8px, var(--android-inset-right, env(safe-area-inset-right, 8px)));
+    width: auto;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - var(--android-inset-top, 0px) - var(--android-inset-bottom, 0px) - 52px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .md-sub {
+    flex-wrap: wrap;
+  }
+
+  .md-sub.open:not(.disabled)>.md-sub-panel {
+    position: static;
+    width: 100%;
+    min-width: 0;
+    margin-top: 6px;
+    padding: 4px 0;
+    border: 0;
+    border-left: 2px solid var(--color-primary);
+    box-shadow: none;
+    background: var(--color-bg-light);
+  }
+
+  .page-setup-sections {
+    flex-direction: column;
+  }
+
+  .margin-grid {
+    grid-template-columns: 44px minmax(0, 1fr) auto 44px minmax(0, 1fr) auto;
+  }
+
+  .dialog-row {
+    flex-wrap: wrap;
+  }
+
+  #editor-area {
+    grid-template-columns: 0px minmax(0, 1fr) auto;
+    grid-template-rows: 0px minmax(0, 1fr);
+  }
+
+  #ruler-corner,
+  #h-ruler,
+  #v-ruler {
+    display: none;
+  }
+}
+
+/* Galaxy Tab S11 (768px ~ 1480px): keep rulers & flyout submenus, clamp right menus */
+@media (min-width: 768px) and (max-width: 1480px) {
+
+  .menu-item[data-menu="table"]>.menu-dropdown,
+  .menu-item[data-menu="tool"]>.menu-dropdown {
+    left: auto;
+    right: 0;
+  }
+
+  .menu-dropdown {
+    max-height: calc(100dvh - var(--android-inset-top, 0px) - var(--android-inset-bottom, 0px) - 48px);
+    overflow-y: auto;
+  }
+}
+
+/* Hide keyboard shortcut hints & enlarge dialog controls on touch devices */
+@media (pointer: coarse) {
+
+  html[data-platform="android"] .md-shortcut,
+  html[data-platform="android"] .tb-split-shortcut,
+  .md-shortcut,
+  .tb-split-shortcut {
+    display: none;
+  }
+
+  .tb-btn,
+  .menu-title,
+  .stb-icon-btn,
+  .home-action,
+  .home-recent-card,
+  .dialog-btn,
+  .dialog-close {
+    touch-action: manipulation;
+  }
+
+  .dialog-close {
+    width: 30px;
+    height: 30px;
+    line-height: 28px;
+  }
+
+  .dialog-btn {
+    min-height: 34px;
+    padding: 0 14px;
+  }
+
+  .dialog-input,
+  .dialog-select {
+    min-height: 30px;
+  }
+
+  .dialog-tab {
+    padding: 8px 14px;
+  }
+}
+
+/* Compact height (landscape phone or split-screen with virtual keyboard) */
+@media (max-height: 520px) and (max-width: 1023px) {
+
+  #style-bar,
+  #status-bar {
+    display: none !important;
+  }
+
+  #editor-area {
+    grid-template-columns: 0px minmax(0, 1fr) auto;
+    grid-template-rows: 0px minmax(0, 1fr);
+  }
+
+  #ruler-corner,
+  #h-ruler,
+  #v-ruler {
+    display: none;
+  }
+}

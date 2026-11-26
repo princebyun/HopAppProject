@@ -8,6 +8,7 @@
 const catalog = {
   "hop.menu.newWindow": "새 창",
   "hop.menu.exportPdf": "PDF 내보내기",
+  "hop.menu.quit": "끝내기",
   "hop.menu.toolbarLabels": "도구 상자 라벨 표시",
   "hop.menu.language": "언어",
   "hop.language.system": "시스템 설정",
@@ -55,6 +56,7 @@ const catalog = {
   "hop.action.openFile": "파일 열기",
   "hop.action.clearRecent": "최근 문서 지우기",
   "hop.action.openNewWindow": "새 창 열기",
+  "hop.action.quitApp": "앱 종료",
   "hop.hf.header": "머리말",
   "hop.hf.footer": "꼬리말",
   "hop.home.title": "최근에 작업한 문서를 바로 이어서 열어보세요",
@@ -63,6 +65,8 @@ const catalog = {
   "hop.home.openDescription": "홈 화면에서 파일 선택",
   "hop.home.newTitle": "새 문서",
   "hop.home.newDescription": "빈 HWP 문서 만들기",
+  "hop.home.quitTitle": "앱 종료",
+  "hop.home.quitDescription": "HOP 종료하기",
   "hop.home.previous": "이전",
   "hop.home.next": "다음",
   "hop.home.dropHint": "파일을 이 창으로 끌어다 놓아도 열 수 있습니다.",
@@ -111,6 +115,12 @@ const catalog = {
   "hop.save.currentDocument": "현재 문서",
   "hop.save.changedWhileReading": "파일을 읽는 중 변경되었습니다. 다시 시도하세요.",
   "hop.window.untitled": "문서",
+  "hop.touch.dragSelect": "드래그 선택",
+  "hop.touch.dragSelectOn": "드래그 선택 ON",
+  "hop.touch.copy": "복사",
+  "hop.touch.cut": "오려두기",
+  "hop.touch.paste": "붙이기",
+  "hop.touch.menu": "메뉴 ⋯",
 } as const;
 
 export default catalog;

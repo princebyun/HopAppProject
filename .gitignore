@@ -5,7 +5,11 @@ Cargo.lock
 !/apps/desktop/src-tauri/Cargo.lock
 !/apps/desktop/quicklook/rust/Cargo.lock
 apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/gen/*
+!apps/desktop/src-tauri/gen/android/
+apps/desktop/src-tauri/gen/android/app/src/main/assets/
+apps/desktop/src-tauri/gen/android/buildSrc/.gradle/
+apps/desktop/src-tauri/gen/android/buildSrc/.kotlin/
 apps/desktop/quicklook/rust/target/
 
 # JavaScript
@@ -46,3 +50,9 @@ Thumbs.db
 # 환경변수 (민감 정보)
 .env
 .env.docker
+
+# Android signing & build outputs
+*.keystore
+*.jks
+keystore.properties
+dist-apk/

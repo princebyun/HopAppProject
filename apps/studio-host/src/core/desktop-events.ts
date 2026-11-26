@@ -2,14 +2,23 @@ import type { CommandDispatcher } from '@/upstream/commands';
 import type { EventBus } from '@/upstream/core';
 import { isTauriRuntime } from '@/core/bridge-factory';
 import { findLatestSupportedDocumentPath, hasSupportedDocumentPath } from '@/core/document-files';
-import type { DesktopBridgeApi, DesktopLoadPayload, DesktopUpdateState } from './tauri-bridge';
+import { detectDesktopPlatform } from './platform';
+import type {
+  AndroidPickedDocument,
+  DesktopBridgeApi,
+  DesktopLoadPayload,
+  DesktopUpdateState,
+} from './tauri-bridge';
+import { closeToolbarPopup } from '../ui/toolbar-popup';
 import { t } from '../hop-i18n';
 
 type DesktopRuntimeBridge = Partial<
   Pick<
     DesktopBridgeApi,
     | 'openDocumentByPath'
+    | 'openPickedAndroidDocument'
     | 'takePendingOpenPaths'
+    | 'takePendingAndroidOpenDocs'
     | 'createNewDocumentAsync'
     | 'confirmWindowClose'
     | 'destroyCurrentWindow'
@@ -42,13 +51,19 @@ export async function setupDesktopEvents({
 
   const desktop = bridge as DesktopRuntimeBridge;
   const { listen } = await import('@tauri-apps/api/event');
-  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-  const currentWindow = getCurrentWebviewWindow();
 
   await listen('hop-job-progress', (event) => {
     const payload = event.payload as { message?: string };
     if (payload?.message) setMessage(payload.message);
   });
+
+  if (detectDesktopPlatform() === 'android') {
+    await setupAndroidEvents({ bridge: desktop, eventBus, setMessage });
+    return;
+  }
+
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  const currentWindow = getCurrentWebviewWindow();
 
   await listen('hop-update-state', (event) => {
     onUpdateState(event.payload as DesktopUpdateState);
@@ -209,4 +224,96 @@ async function openLatestDesktopDocument({
     setMessage(errMsg);
     console.error('[desktop-events] 데스크톱 파일 로드 실패:', error);
   }
+}
+
+type AndroidGlobalWindow = Window & {
+  __hopHandleAndroidBack?: () => boolean;
+};
+
+async function setupAndroidEvents({
+  bridge,
+  eventBus,
+  setMessage,
+}: {
+  bridge: DesktopRuntimeBridge;
+  eventBus: EventBus;
+  setMessage(message: string): void;
+}): Promise<void> {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('hop-android-open-docs', () => {
+      void openPendingAndroidDocuments({ bridge, eventBus, setMessage });
+    });
+    (window as AndroidGlobalWindow).__hopHandleAndroidBack = () =>
+      handleAndroidBackNavigation(bridge, setMessage);
+  }
+
+  await openPendingAndroidDocuments({ bridge, eventBus, setMessage });
+}
+
+async function openPendingAndroidDocuments({
+  bridge,
+  eventBus,
+  setMessage,
+}: {
+  bridge: DesktopRuntimeBridge;
+  eventBus: EventBus;
+  setMessage(message: string): void;
+}): Promise<void> {
+  if (!bridge.takePendingAndroidOpenDocs || !bridge.openPickedAndroidDocument) return;
+  try {
+    const docs = await bridge.takePendingAndroidOpenDocs();
+    const latest = docs[docs.length - 1];
+    if (!latest) return;
+    setMessage(t('hop.status.loadingFile'));
+    const loaded = await bridge.openPickedAndroidDocument(latest);
+    if (loaded) eventBus.emit('desktop-document-loaded', loaded);
+  } catch (error) {
+    const errMsg = t('hop.status.fileLoadFailed', { error: String(error) });
+    setMessage(errMsg);
+    console.error('[desktop-events] Android 문서 열기 실패:', error);
+  }
+}
+
+function handleAndroidBackNavigation(
+  bridge: DesktopRuntimeBridge,
+  setMessage: (message: string) => void,
+): boolean {
+  if (typeof document === 'undefined') return false;
+
+  const modalCloseBtn = document.querySelector<HTMLElement>(
+    '.modal-overlay .dialog-close, .modal-overlay button[data-action="cancel"]',
+  );
+  if (modalCloseBtn) {
+    modalCloseBtn.click();
+    return true;
+  }
+
+  if (document.querySelector('.modal-overlay')) {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return true;
+  }
+
+  const floatingPopups = document.querySelectorAll(
+    '.context-menu, .shape-picker, .bullet-popup',
+  );
+  if (floatingPopups.length > 0) {
+    floatingPopups.forEach((el) => el.remove());
+    return true;
+  }
+
+  const openOverlays = document.querySelectorAll(
+    '.menu-item.open, .md-sub.open, .tb-split.open, .sb-dropdown.open, .sb-overflow-host.open, .custom-select.open, .color-picker.open, .ctx-menu.visible, .cp-overlay.open',
+  );
+  if (openOverlays.length > 0) {
+    closeToolbarPopup();
+    openOverlays.forEach((el) => el.classList.remove('open', 'visible'));
+    return true;
+  }
+
+  if (typeof bridge.destroyCurrentWindow === 'function') {
+    void handleDesktopAppQuitRequest(bridge, setMessage);
+    return true;
+  }
+
+  return false;
 }

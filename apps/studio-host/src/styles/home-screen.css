@@ -297,25 +297,56 @@
   }
 }
 
-@media (max-width: 900px) {
+/* Galaxy Tab S11 portrait & medium tablet widths (600px ~ 960px): 2-column grid */
+@media (max-width: 960px) {
   .home-screen {
-    padding: 28px 20px 36px;
+    padding: 24px 24px 36px;
+  }
+
+  .home-recent-track {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .home-recent-card.is-placeholder {
+    display: none;
+  }
+}
+
+/* iPhone & Galaxy S25 Ultra / S26 Ultra portrait (<= 599px): 1-column compact cards */
+@media (max-width: 599px) {
+  .home-screen {
+    padding: 20px 16px 32px;
   }
 
   .home-title {
-    font-size: 26px;
+    font-size: 22px;
   }
 
   .home-subtitle {
     font-size: 14px;
   }
 
-  .home-recent-track {
-    grid-template-columns: 1fr;
+  .home-actions {
+    flex-direction: column;
   }
 
-  .home-recent-card.is-placeholder {
-    display: none;
+  .home-action {
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .home-recent-track {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .home-recent-card {
+    grid-template-rows: auto auto;
+  }
+
+  .home-recent-preview {
+    aspect-ratio: 16 / 10;
   }
 
   .home-section-header {

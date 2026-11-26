@@ -11,6 +11,7 @@ const RECENT_DOCUMENTS_PER_PAGE = 5;
 interface HomeScreenActions {
   openFile(): void;
   createNewDocument(): void;
+  quitApp?: () => void;
   onDocumentLoaded(payload: unknown): void;
   setMessage(message: string): void;
 }
@@ -81,6 +82,13 @@ export class HomeScreen {
         this.actions.createNewDocument();
       }),
     );
+    if (this.actions.quitApp) {
+      actions.append(
+        this.createActionButton(t('hop.home.quitTitle'), t('hop.home.quitDescription'), () => {
+          this.actions.quitApp?.();
+        }),
+      );
+    }
     hero.append(title, subtitle, actions);
     return hero;
   }

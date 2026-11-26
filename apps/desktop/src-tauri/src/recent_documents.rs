@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 const RECENT_DOCUMENTS_FILE: &str = "recent-documents.json";
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const RECENT_PREVIEWS_DIR: &str = "recent-previews";
 const MAX_RECENT_DOCUMENTS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,12 +26,95 @@ pub fn list_documents(app: &AppHandle) -> Result<Vec<RecentDocument>, String> {
 }
 
 pub fn clear_documents(app: &AppHandle) -> Result<(), String> {
+    if let Ok(preview_dir) = preview_dir_path(app) {
+        let _ = fs::remove_dir_all(preview_dir);
+    }
     write_store(&store_path(app)?, &RecentDocumentStore::default())
 }
 
 pub fn record_document(app: &AppHandle, path: &Path) -> Result<(), String> {
     record_document_at(&store_path(app)?, path)?;
     Ok(())
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn record_document_entry(
+    app: &AppHandle,
+    path: String,
+    file_name: String,
+) -> Result<(), String> {
+    if !is_supported_file_name(&file_name) && !is_supported_document_path(Path::new(&path)) {
+        return Ok(());
+    }
+    let store_file = store_path(app)?;
+    let mut documents = list_documents_at(&store_file)?;
+    documents.retain(|document| !same_document_path(&document.path, &path));
+    documents.insert(0, RecentDocument { path, file_name });
+    documents.truncate(MAX_RECENT_DOCUMENTS);
+    if let Ok(preview_dir) = preview_dir_path(app) {
+        prune_orphaned_previews_in_dir(&preview_dir, &documents);
+    }
+    write_store(&store_file, &RecentDocumentStore { documents })?;
+    Ok(())
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn prune_orphaned_previews_in_dir(preview_dir: &Path, documents: &[RecentDocument]) {
+    let Ok(entries) = fs::read_dir(preview_dir) else {
+        return;
+    };
+    let expected: std::collections::HashSet<String> = documents
+        .iter()
+        .map(|doc| format!("{:016x}.svg", fnv1a64(doc.path.as_bytes())))
+        .collect();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(name_str) = name.to_str() {
+            if name_str.ends_with(".svg") && !expected.contains(name_str) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn cache_preview_svg(app: &AppHandle, path: &str, svg: &str) {
+    let Ok(preview_path) = preview_file_path(app, path) else {
+        return;
+    };
+    if let Some(parent) = preview_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(preview_path, svg);
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn read_cached_preview_svg(app: &AppHandle, path: &str) -> Option<String> {
+    let preview_path = preview_file_path(app, path).ok()?;
+    fs::read_to_string(preview_path).ok()
+}
+
+fn preview_dir_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| crate::ui_text::text_with("recent.locationMissing", &[&e]))?;
+    Ok(dir.join(RECENT_PREVIEWS_DIR))
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn preview_file_path(app: &AppHandle, path: &str) -> Result<PathBuf, String> {
+    Ok(preview_dir_path(app)?.join(format!("{:016x}.svg", fnv1a64(path.as_bytes()))))
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -45,9 +130,21 @@ fn list_documents_at(store_path: &Path) -> Result<Vec<RecentDocument>, String> {
     Ok(store
         .documents
         .into_iter()
-        .filter(|document| is_existing_supported_document(&document.path))
+        .filter(is_valid_recent_entry)
         .take(MAX_RECENT_DOCUMENTS)
         .collect())
+}
+
+fn is_valid_recent_entry(document: &RecentDocument) -> bool {
+    if cfg!(target_os = "android") && document.path.starts_with("content://") {
+        return is_supported_file_name(&document.file_name);
+    }
+    is_existing_supported_document(&document.path)
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_supported_file_name(file_name: &str) -> bool {
+    is_supported_document_path(Path::new(file_name))
 }
 
 fn record_document_at(store_path: &Path, path: &Path) -> Result<bool, String> {
@@ -243,5 +340,29 @@ mod tests {
             list_documents_at(&store).unwrap(),
             Vec::<RecentDocument>::new()
         );
+    }
+
+    #[test]
+    fn prunes_orphaned_preview_svgs_not_in_recent_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let preview_dir = dir.path().join("recent-previews");
+        fs::create_dir_all(&preview_dir).unwrap();
+
+        let kept_uri = "content://com.android.externalstorage/doc/kept.hwp";
+        let kept_svg = preview_dir.join(format!("{:016x}.svg", fnv1a64(kept_uri.as_bytes())));
+        let stale_svg = preview_dir.join("0000000000000001.svg");
+        fs::write(&kept_svg, "<svg/>").unwrap();
+        fs::write(&stale_svg, "<svg/>").unwrap();
+
+        prune_orphaned_previews_in_dir(
+            &preview_dir,
+            &[RecentDocument {
+                path: kept_uri.to_string(),
+                file_name: "kept.hwp".to_string(),
+            }],
+        );
+
+        assert!(kept_svg.exists());
+        assert!(!stale_svg.exists());
     }
 }

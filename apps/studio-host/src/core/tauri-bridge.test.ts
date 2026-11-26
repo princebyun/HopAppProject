@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashBytes } from './chunked-fs';
+import { hydrateDesktopPlatform, resetDesktopPlatformOverride } from './platform';
 import { TauriBridge } from './tauri-bridge';
 
 const passwordPrompt = vi.hoisted(() => vi.fn());
@@ -766,6 +767,155 @@ describe('TauriBridge', () => {
     expect(handle.write).toHaveBeenCalledWith(new Uint8Array([1, 2, 3]));
     expect(handle.close).toHaveBeenCalled();
     expect(removeMock).toHaveBeenCalledWith('/tmp/source.hwp.hop-save-deadbeef.tmp');
+  });
+});
+
+describe('TauriBridge on Android', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    setTitleMock.mockReset().mockResolvedValue(undefined);
+    (globalThis as { document?: { title: string } }).document = { title: '' };
+    statMock.mockResolvedValue({ size: 3, isFile: true, mtime: new Date('2026-04-23T00:00:00.000Z') });
+    removeMock.mockResolvedValue(undefined);
+    await hydrateDesktopPlatform(async () => 'android');
+  });
+
+  afterEach(() => {
+    resetDesktopPlatformOverride();
+  });
+
+  it('picks, saves, and exports PDF through Android SAF commands', async () => {
+    const bridge = new TauriBridge();
+    fsOpenMock.mockResolvedValueOnce(readHandle([10, 20, 30])).mockResolvedValue(writeHandle());
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'android_pick_document') {
+        return {
+          cachePath: '/data/user/0/com.planbyun.hop/cache/doc.hwp',
+          contentUri: 'content://media/external/file/42',
+          fileName: '보고서.hwp',
+        };
+      }
+      if (command === 'prepare_document_open') return undefined;
+      if (command === 'open_document_tracking') {
+        return nativeOpenResult({
+          docId: 'android-doc-1',
+          fileName: 'doc.hwp',
+          sourcePath: '/data/user/0/com.planbyun.hop/cache/doc.hwp',
+        });
+      }
+      if (command === 'android_record_recent_document') return undefined;
+      if (command === 'mark_document_dirty') return undefined;
+      if (command === 'android_prepare_staged_hwp_save') return '/cache/save.tmp';
+      if (command === 'android_save_to_uri') {
+        return {
+          docId: 'android-doc-1',
+          sourcePath: 'content://media/external/file/42',
+          format: 'hwp',
+          revision: 2,
+          dirty: false,
+          warnings: [],
+        };
+      }
+      if (command === 'android_create_save_document') {
+        return { contentUri: 'content://media/external/file/99', fileName: '보고서.pdf' };
+      }
+      if (command === 'android_prepare_staged_hwp_pdf_export') return '/cache/export.hwp';
+      if (command === 'android_export_pdf_from_hwp_path') return 'pdf-job-1';
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    const loaded = await bridge.openDocumentFromDialog();
+    expect(loaded).toEqual({
+      docInfo: { pageCount: 2, fontsUsed: [] },
+      message: '보고서.hwp — 2페이지',
+    });
+    expect(setTitleMock).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenCalledWith('android_record_recent_document', {
+      path: 'content://media/external/file/42',
+      fileName: '보고서.hwp',
+      previewSvg: null,
+    });
+
+    bridge.markDocumentDirty();
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('mark_document_dirty', { docId: 'android-doc-1' });
+    });
+    const saved = await bridge.saveDocumentFromCommand();
+    expect(saved?.revision).toBe(2);
+    expect(invokeMock).toHaveBeenCalledWith('android_save_to_uri', {
+      docId: 'android-doc-1',
+      stagedPath: '/cache/save.tmp',
+      contentUri: 'content://media/external/file/42',
+      displayName: '보고서.hwp',
+      expectedRevision: 1,
+    });
+    expect(bridge.fileName).toBe('보고서.hwp');
+
+    const pdfJob = await bridge.exportPdfFromCommand();
+    expect(pdfJob).toBe('pdf-job-1');
+    expect(invokeMock).toHaveBeenCalledWith('android_export_pdf_from_hwp_path', {
+      stagedPath: '/cache/export.hwp',
+      targetContentUri: 'content://media/external/file/99',
+      pageRange: null,
+      openAfter: true,
+    });
+    expect(removeMock).toHaveBeenCalledWith('/cache/save.tmp');
+    expect(removeMock).toHaveBeenCalledWith('/cache/export.hwp');
+  });
+
+  it('routes read-only shared Android intent documents through Save As on save', async () => {
+    const bridge = new TauriBridge();
+    fsOpenMock.mockResolvedValueOnce(readHandle([10, 20, 30])).mockResolvedValue(writeHandle());
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'prepare_document_open') return undefined;
+      if (command === 'open_document_tracking') {
+        return nativeOpenResult({
+          docId: 'shared-doc-1',
+          fileName: '공유문서.hwp',
+          sourcePath: '/data/user/0/com.planbyun.hop/cache/shared.hwp',
+        });
+      }
+      if (command === 'android_record_recent_document') return undefined;
+      if (command === 'android_create_save_document') {
+        return {
+          contentUri: 'content://com.android.externalstorage.documents/document/primary%3A공유문서.hwp',
+          fileName: '공유문서.hwp',
+        };
+      }
+      if (command === 'android_prepare_staged_hwp_save') return '/cache/save-as.tmp';
+      if (command === 'android_save_to_uri') {
+        return {
+          docId: 'shared-doc-1',
+          sourcePath: 'content://com.android.externalstorage.documents/document/primary%3A공유문서.hwp',
+          format: 'hwp',
+          revision: 2,
+          dirty: false,
+          warnings: [],
+        };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await bridge.openPickedAndroidDocument({
+      cachePath: '/data/user/0/com.planbyun.hop/cache/shared.hwp',
+      contentUri: 'content://com.kakao.talk.fileprovider/cache/shared.hwp',
+      fileName: '공유문서.hwp',
+      writable: false,
+    });
+
+    const saved = await bridge.saveDocumentFromCommand();
+    expect(saved?.revision).toBe(2);
+    expect(invokeMock).toHaveBeenCalledWith('android_create_save_document', {
+      suggestedName: '공유문서.hwp',
+      mimeType: 'application/x-hwp',
+    });
+    expect(invokeMock).toHaveBeenCalledWith('android_save_to_uri', {
+      docId: 'shared-doc-1',
+      stagedPath: '/cache/save-as.tmp',
+      contentUri: 'content://com.android.externalstorage.documents/document/primary%3A공유문서.hwp',
+      displayName: '공유문서.hwp',
+      expectedRevision: 1,
+    });
   });
 });
 

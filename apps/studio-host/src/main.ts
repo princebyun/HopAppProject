@@ -16,11 +16,26 @@ import {
   TableResizeRenderer,
 } from '@/upstream/editor';
 import { Toolbar } from '@/ui/toolbar';
-import { CommandPalette, ContextMenu, MenuBar, MODAL_DIALOG_CLOSED_EVENT, initStyleToolbarOverflow } from '@/upstream/ui';
+import {
+  CommandPalette,
+  ContextMenu,
+  MenuBar,
+  MODAL_DIALOG_CLOSED_EVENT,
+  closeToolbarSplitMenus,
+  initStyleToolbarOverflow,
+  setToolbarSplitOpen,
+} from '@/upstream/ui';
 import { loadWebFonts } from '@/core/font-loader';
 import { loadStoredLocalFonts } from '@/core/local-fonts';
 import { isSupportedDocumentPath } from '@/core/document-files';
 import { loadDocumentForOpen } from './core/document-open';
+import { installMobileViewportSupport } from './core/mobile-viewport';
+import {
+  enhanceRendererTouchTargets,
+  installMobileTouchAdapter,
+  type TouchAdapterInputHandlerLike,
+} from './core/mobile-touch-adapter';
+import { MobileTouchToolbar } from './ui/mobile-touch-toolbar';
 import { initToolbarLabels } from './host/toolbar-labels';
 import { initLanguageMenu } from './host/language';
 import { confirmSaveBeforeReplacingDocument } from '@/upstream/commands';
@@ -60,6 +75,7 @@ let inputHandler: InputHandler | null = null;
 let toolbar: Toolbar | null = null;
 let ruler: Ruler | null = null;
 let homeScreen: HomeScreen | null = null;
+let mobileTouchToolbar: MobileTouchToolbar | null = null;
 
 // 상태 바 요소
 const sbMessage = () => document.getElementById('sb-message')!;
@@ -87,6 +103,7 @@ async function initialize(): Promise<void> {
   try {
     const tauriRuntime = isTauriRuntime();
     desktopPlatform = await hydrateDesktopPlatform();
+    document.documentElement.dataset.platform = desktopPlatform;
     applyDesktopChromePlatformState(document, desktopPlatform);
     msg.textContent = t('hop.status.loadingWebFonts');
     await loadStoredLocalFonts().catch(() => null);
@@ -104,6 +121,11 @@ async function initialize(): Promise<void> {
       createNewDocument: () => {
         dispatcher.dispatch('file:new-doc');
       },
+      quitApp: desktopPlatform === 'android'
+        ? () => {
+            dispatcher.dispatch('file:quit');
+          }
+        : undefined,
       onDocumentLoaded: (payload) => {
         eventBus.emit('desktop-document-loaded', payload);
       },
@@ -130,26 +152,46 @@ async function initialize(): Promise<void> {
     );
     inputHandler.setEditMode(commandRuntime.getEditMode());
 
+    ruler.onCommitPin = (commit) => {
+      if (!inputHandler) return;
+      if (commit.kind === 'paraProps') {
+        inputHandler.applyParaPropsAtCursor(commit.props);
+        return;
+      }
+      inputHandler.executeOperation({
+        kind: 'snapshot',
+        operationType: 'pageMargin',
+        operation: (w) => {
+          w.setPageMargin(commit.pageIdx, commit.marginKind, commit.hwpunit);
+          return inputHandler!.getCursorPosition();
+        },
+      });
+    };
+
     toolbar = new Toolbar(document.getElementById('style-bar')!, wasm, eventBus, dispatcher);
     initStyleToolbarOverflow(document.getElementById('style-bar'));
     toolbar.setEnabled(false);
 
     // InputHandler에 커맨드 디스패처 및 컨텍스트 메뉴 주입
+    const tableObjectRenderer = new TableObjectRenderer(container, canvasView.getVirtualScroll());
+    const tableResizeRenderer = new TableResizeRenderer(container, canvasView.getVirtualScroll());
+    const pictureObjectRenderer = new TableObjectRenderer(container, canvasView.getVirtualScroll(), true);
+    const isTouchCapable = desktopPlatform === 'android'
+      || (typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0));
+    if (isTouchCapable) {
+      enhanceRendererTouchTargets(tableObjectRenderer as never, tableResizeRenderer as never);
+      enhanceRendererTouchTargets(pictureObjectRenderer as never);
+    }
+
     inputHandler.setDispatcher(dispatcher);
     inputHandler.setContextMenu(new ContextMenu(dispatcher, registry));
     inputHandler.setCommandPalette(new CommandPalette(registry, dispatcher));
     inputHandler.setCellSelectionRenderer(
       new CellSelectionRenderer(container, canvasView.getVirtualScroll()),
     );
-    inputHandler.setTableObjectRenderer(
-      new TableObjectRenderer(container, canvasView.getVirtualScroll()),
-    );
-    inputHandler.setTableResizeRenderer(
-      new TableResizeRenderer(container, canvasView.getVirtualScroll()),
-    );
-    inputHandler.setPictureObjectRenderer(
-      new TableObjectRenderer(container, canvasView.getVirtualScroll(), true),
-    );
+    inputHandler.setTableObjectRenderer(tableObjectRenderer);
+    inputHandler.setTableResizeRenderer(tableResizeRenderer);
+    inputHandler.setPictureObjectRenderer(pictureObjectRenderer);
 
     enhanceCustomSelects(document);
 
@@ -172,17 +214,14 @@ async function initialize(): Promise<void> {
         arrow.addEventListener('mousedown', (e) => {
           e.preventDefault();
           e.stopPropagation();
-          // 다른 열린 메뉴 닫기
-          document.querySelectorAll('.tb-split.open').forEach(s => {
-            if (s !== split) s.classList.remove('open');
-          });
-          split.classList.toggle('open');
+          closeToolbarSplitMenus(document, split);
+          setToolbarSplitOpen(split, !split.classList.contains('open'));
         });
       }
       split.querySelectorAll('.tb-split-item[data-cmd]').forEach(item => {
         item.addEventListener('mousedown', (e) => {
           e.preventDefault();
-          split.classList.remove('open');
+          setToolbarSplitOpen(split, false);
           const cmd = (item as HTMLElement).dataset.cmd;
           if (cmd) dispatcher.dispatch(cmd, { anchorEl: item as HTMLElement });
         });
@@ -190,14 +229,64 @@ async function initialize(): Promise<void> {
     });
     // 외부 클릭 시 스플릿 메뉴 닫기
     document.addEventListener('mousedown', () => {
-      document.querySelectorAll('.tb-split.open').forEach(s => s.classList.remove('open'));
+      closeToolbarSplitMenus(document);
     });
 
     setupFileInput();
     setupZoomControls();
+    if (isTouchCapable) {
+      mobileTouchToolbar = new MobileTouchToolbar({
+        host: document.getElementById('editor-area') ?? container,
+        hasDocument: () => wasm.pageCount > 0,
+        dispatchCommand: (cmdId) => {
+          dispatcher.dispatch(cmdId);
+        },
+        openContextMenuAtSelection: () => {
+          const rect = container.getBoundingClientRect();
+          const cx = Math.round(rect.left + rect.width / 2);
+          const cy = Math.round(rect.top + Math.min(220, rect.height / 3));
+          const ctxEvent = new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX: cx,
+            clientY: cy,
+            button: 2,
+          }) as MouseEvent & { __hopAllowContextMenu?: boolean };
+          ctxEvent.__hopAllowContextMenu = true;
+          container.dispatchEvent(ctxEvent);
+        },
+      });
+      installMobileTouchAdapter({
+        container,
+        getInputHandler: () => inputHandler as unknown as TouchAdapterInputHandlerLike | null,
+        isDragSelectModeEnabled: () => mobileTouchToolbar?.isDragSelectMode() ?? false,
+      });
+    }
+    installMobileViewportSupport({
+      container,
+      menuBar: document.getElementById('menu-bar'),
+      getPageCount: () => wasm.pageCount,
+      getFirstPageWidth: () => {
+        if (wasm.pageCount <= 0) return null;
+        try {
+          return wasm.getPageInfo(0).width;
+        } catch {
+          return null;
+        }
+      },
+      getZoom: () => canvasView?.getViewportManager().getZoom() ?? 1.0,
+      setZoom: (zoom, anchor) => {
+        canvasView?.getViewportManager().setZoom(zoom, anchor);
+      },
+      onVirtualKeyboardShown: () => {
+        if (inputHandler?.isActive()) {
+          (inputHandler as unknown as TouchAdapterInputHandlerLike).updateCaret?.(true);
+        }
+      },
+    });
     setupEventListeners();
     setupGlobalShortcuts();
-    const updateNotice = tauriRuntime
+    const updateNotice = tauriRuntime && desktopPlatform !== 'android'
       ? new UpdateNotice(updateNoticeActions(wasm))
       : null;
     void setupDesktopEvents({
@@ -214,6 +303,7 @@ async function initialize(): Promise<void> {
       console.error('[main] desktop event setup failed:', error);
     }).finally(() => {
       void homeScreen?.refresh(wasm.pageCount > 0);
+      mobileTouchToolbar?.refreshVisibility();
     });
 
     // E2E 테스트용 전역 노출 (개발 모드 전용)
@@ -517,8 +607,11 @@ async function initializeDocument(
     totalSections = docInfo.sectionCount ?? 1;
     sbSection().textContent = t('ui.sbSection.text', { p1: 1, p2: totalSections });
     void homeScreen?.refresh(true);
+    mobileTouchToolbar?.refreshVisibility();
     inputHandler?.deactivate();
-    const desktopZoom = isTauriRuntime() ? canvasView?.getViewportManager().getZoom() : undefined;
+    const desktopZoom = isTauriRuntime() && desktopPlatform !== 'android'
+      ? canvasView?.getViewportManager().getZoom()
+      : undefined;
     await canvasView?.loadDocument();
     // Upstream's narrow-window auto-fit is for mobile; desktop keeps the chosen zoom.
     if (desktopZoom !== undefined) canvasView?.getViewportManager().setZoom(desktopZoom);

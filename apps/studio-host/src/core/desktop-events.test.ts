@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDesktopDocument, setupDesktopEvents } from './desktop-events';
+import { hydrateDesktopPlatform, resetDesktopPlatformOverride } from './platform';
 
 const tauriListen = vi.hoisted(() => vi.fn());
 const currentWindow = vi.hoisted(() => ({
@@ -30,6 +31,7 @@ describe('desktop events', () => {
   });
 
   afterEach(() => {
+    resetDesktopPlatformOverride();
     vi.restoreAllMocks();
   });
 
@@ -316,6 +318,123 @@ describe('desktop events', () => {
       '[desktop-events] updater state hydrate failed:',
       expect.any(Error),
     );
+  });
+
+  it('opens pending Android intent documents and registers back navigation handler', async () => {
+    await hydrateDesktopPlatform(async () => 'android');
+    installTauriMocks();
+    const listeners = new Map<string, () => void>();
+    const winStub: Record<string, unknown> = {
+      __TAURI_INTERNALS__: {},
+      addEventListener: vi.fn((event: string, cb: () => void) => listeners.set(event, cb)),
+    };
+    (globalThis as { window?: unknown }).window = winStub;
+    const modalCloseBtn = { click: vi.fn() };
+    (globalThis as { document?: unknown }).document = {
+      querySelector: vi.fn(() => modalCloseBtn),
+      querySelectorAll: vi.fn(() => []),
+      getElementById: vi.fn(() => null),
+    };
+
+    const loaded = { docInfo: { pageCount: 1 }, message: 'intent.hwp — 1페이지' };
+    const bridge = {
+      takePendingAndroidOpenDocs: vi.fn().mockResolvedValue([
+        { cachePath: '/cache/intent.hwp', contentUri: 'content://kakaotalk/1', fileName: 'intent.hwp' },
+      ]),
+      openPickedAndroidDocument: vi.fn().mockResolvedValue(loaded),
+    };
+    const eventBus = { emit: vi.fn() };
+
+    await setupDesktopEvents({
+      bridge,
+      dispatcher: { dispatch: vi.fn() } as never,
+      eventBus: eventBus as never,
+      setMessage: vi.fn(),
+      onUpdateState: vi.fn(),
+    });
+
+    expect(bridge.openPickedAndroidDocument).toHaveBeenCalledWith({
+      cachePath: '/cache/intent.hwp',
+      contentUri: 'content://kakaotalk/1',
+      fileName: 'intent.hwp',
+    });
+    expect(eventBus.emit).toHaveBeenCalledWith('desktop-document-loaded', loaded);
+    expect(currentWindow.onCloseRequested).not.toHaveBeenCalled();
+    expect((winStub.__hopHandleAndroidBack as () => boolean)()).toBe(true);
+    expect(modalCloseBtn.click).toHaveBeenCalled();
+  });
+
+  it('prompts for unsaved changes and exits when Android back is pressed with no overlays open', async () => {
+    await hydrateDesktopPlatform(async () => 'android');
+    installTauriMocks();
+    const winStub: Record<string, unknown> = {
+      __TAURI_INTERNALS__: {},
+      addEventListener: vi.fn(),
+    };
+    (globalThis as { window?: unknown }).window = winStub;
+    (globalThis as { document?: unknown }).document = {
+      querySelector: vi.fn(() => null),
+      querySelectorAll: vi.fn(() => []),
+      getElementById: vi.fn(() => null),
+    };
+
+    const confirmWindowClose = vi.fn().mockResolvedValue(true);
+    const destroyCurrentWindow = vi.fn().mockResolvedValue(undefined);
+    const bridge = {
+      takePendingAndroidOpenDocs: vi.fn().mockResolvedValue([]),
+      openPickedAndroidDocument: vi.fn(),
+      confirmWindowClose,
+      destroyCurrentWindow,
+    };
+
+    await setupDesktopEvents({
+      bridge,
+      dispatcher: { dispatch: vi.fn() } as never,
+      eventBus: { emit: vi.fn() } as never,
+      setMessage: vi.fn(),
+      onUpdateState: vi.fn(),
+    });
+
+    expect((winStub.__hopHandleAndroidBack as () => boolean)()).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(confirmWindowClose).toHaveBeenCalledOnce();
+    expect(destroyCurrentWindow).toHaveBeenCalledOnce();
+  });
+
+  it('dismisses floating context-menu or shape-picker popups on Android back without quitting app', async () => {
+    await hydrateDesktopPlatform(async () => 'android');
+    installTauriMocks();
+    const winStub: Record<string, unknown> = {
+      __TAURI_INTERNALS__: {},
+      addEventListener: vi.fn(),
+    };
+    (globalThis as { window?: unknown }).window = winStub;
+    const removeFloating = vi.fn();
+    (globalThis as { document?: unknown }).document = {
+      querySelector: vi.fn(() => null),
+      querySelectorAll: vi.fn((selector: string) =>
+        selector.includes('.context-menu') ? [{ remove: removeFloating }] : [],
+      ),
+      getElementById: vi.fn(() => null),
+    };
+
+    const destroyCurrentWindow = vi.fn();
+    await setupDesktopEvents({
+      bridge: {
+        takePendingAndroidOpenDocs: vi.fn().mockResolvedValue([]),
+        openPickedAndroidDocument: vi.fn(),
+        destroyCurrentWindow,
+      },
+      dispatcher: { dispatch: vi.fn() } as never,
+      eventBus: { emit: vi.fn() } as never,
+      setMessage: vi.fn(),
+      onUpdateState: vi.fn(),
+    });
+
+    expect((winStub.__hopHandleAndroidBack as () => boolean)()).toBe(true);
+    expect(removeFloating).toHaveBeenCalledOnce();
+    expect(destroyCurrentWindow).not.toHaveBeenCalled();
   });
 });
 

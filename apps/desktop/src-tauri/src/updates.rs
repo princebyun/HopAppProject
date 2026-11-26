@@ -1,11 +1,14 @@
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
+use tauri::Emitter;
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::state::AppState;
 
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
 const UPDATE_STATE_EVENT: &str = "hop-update-state";
 
 #[allow(dead_code)]
@@ -36,7 +39,7 @@ pub enum UpdateNoticeState {
 #[derive(Default)]
 pub struct UpdateManagerState {
     notice: UpdateNoticeState,
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     pending_update: Option<Update>,
 }
 
@@ -45,7 +48,7 @@ impl UpdateManagerState {
         self.notice.clone()
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     fn set_available(&mut self, update: Update) {
         self.notice = UpdateNoticeState::Available {
             version: update.version.clone(),
@@ -53,7 +56,7 @@ impl UpdateManagerState {
         self.pending_update = Some(update);
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     fn begin_install(&mut self) -> Result<(Update, String), String> {
         let version = match &self.notice {
             UpdateNoticeState::Available { version } | UpdateNoticeState::Error { version, .. } => {
@@ -84,7 +87,7 @@ impl UpdateManagerState {
         Ok((update, version))
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     fn update_download_progress(&mut self, version: &str, downloaded: u64, total: Option<u64>) {
         self.notice = UpdateNoticeState::Downloading {
             version: version.to_string(),
@@ -93,14 +96,14 @@ impl UpdateManagerState {
         };
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     fn set_ready(&mut self, version: &str) {
         self.notice = UpdateNoticeState::Ready {
             version: version.to_string(),
         };
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     fn set_retryable_error(&mut self, update: Update, version: &str, message: String) {
         self.pending_update = Some(update);
         self.notice = UpdateNoticeState::Error {
@@ -110,6 +113,7 @@ impl UpdateManagerState {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn install_startup_update_check(app: &AppHandle) {
     #[cfg(debug_assertions)]
     {
@@ -127,7 +131,7 @@ pub fn install_startup_update_check(app: &AppHandle) {
     }
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
 async fn discover_update(app: AppHandle) -> tauri_plugin_updater::Result<()> {
     let Some(update) = app.updater()?.check().await? else {
         return Ok(());
@@ -157,13 +161,13 @@ pub fn start_update_install(app: AppHandle) -> Result<(), String> {
         return Err(crate::ui_text::text("update.unsavedChanges").to_string());
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "android", target_os = "ios"))]
     {
         let _ = app;
         Err(crate::ui_text::text("update.releaseOnly").to_string())
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     {
         let (update, info) = {
             let state = app.state::<AppState>();
@@ -185,7 +189,7 @@ pub fn start_update_install(app: AppHandle) -> Result<(), String> {
     }
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
 async fn run_update_install(app: AppHandle, update: Update, version: String) {
     let mut downloaded = 0_u64;
     let bytes = match update
@@ -239,7 +243,7 @@ async fn run_update_install(app: AppHandle, update: Update, version: String) {
     emit_update_state(&app);
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
 fn restore_update_error(app: &AppHandle, update: Update, version: &str, message: String) {
     if let Ok(mut updater) = app.state::<AppState>().updater.lock() {
         updater.set_retryable_error(update, version, message);
@@ -266,10 +270,17 @@ pub fn restart_to_apply_update(app: AppHandle) -> Result<(), String> {
         return Err(crate::ui_text::text("update.restartBlocked").to_string());
     }
 
-    app.restart();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        app.restart();
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(())
+    }
 }
 
-#[allow(dead_code)]
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
 fn emit_update_state(app: &AppHandle) {
     let payload = match app.state::<AppState>().updater.lock() {
         Ok(updater) => updater.current_notice(),
@@ -280,13 +291,13 @@ fn emit_update_state(app: &AppHandle) {
 }
 
 fn has_dirty_documents(app: &AppHandle) -> bool {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "android", target_os = "ios"))]
     {
         let _ = app;
         false
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     {
         app.state::<AppState>()
             .sessions
@@ -296,7 +307,7 @@ fn has_dirty_documents(app: &AppHandle) -> bool {
     }
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
 fn format_retryable_error(fallback: &str, error: &tauri_plugin_updater::Error) -> String {
     let detail = error.to_string();
     if detail.trim().is_empty() {

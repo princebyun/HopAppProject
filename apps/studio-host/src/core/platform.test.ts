@@ -26,4 +26,11 @@ describe('platform', () => {
       throw new Error('ipc unavailable');
     })).resolves.toBe('windows');
   });
+
+  it('detects android before linux when userAgent contains Linux and Android', () => {
+    expect(detectDesktopPlatform({
+      platform: 'Linux armv8l',
+      userAgent: 'Mozilla/5.0 (Linux; Android 15; SM-S928N) AppleWebKit/537.36',
+    })).toBe('android');
+  });
 });

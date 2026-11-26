@@ -23,6 +23,12 @@ type DesktopRecentBridge = Pick<
   | 'clearRecentDocuments'
 >;
 
+type DesktopQuitBridge = Pick<
+  DesktopBridgeApi,
+  | 'confirmWindowClose'
+  | 'destroyCurrentWindow'
+>;
+
 const upstreamById = new Map(upstreamFileCommands.map((command) => [command.id, command]));
 // HOP owns save format choices and PDF export through native paths. Browser-only
 // commands must be reviewed explicitly instead of arriving through group merge.
@@ -57,6 +63,15 @@ function recentBridge(wasm: unknown): DesktopRecentBridge | null {
     && typeof candidate.listRecentDocuments === 'function'
     && typeof candidate.clearRecentDocuments === 'function'
     ? candidate as DesktopRecentBridge
+    : null;
+}
+
+function quitBridge(wasm: unknown): DesktopQuitBridge | null {
+  if (!wasm || typeof wasm !== 'object') return null;
+  const candidate = wasm as Partial<DesktopQuitBridge>;
+  return typeof candidate.confirmWindowClose === 'function'
+    && typeof candidate.destroyCurrentWindow === 'function'
+    ? candidate as DesktopQuitBridge
     : null;
 }
 
@@ -199,6 +214,27 @@ const hopOnlyCommands: CommandDef[] = [
         return;
       }
       await runDesktopAction(services, t('hop.action.openNewWindow'), () => desktop.createNewWindow());
+    },
+  },
+  {
+    id: 'file:quit',
+    label: t('hop.menu.quit'),
+    shortcutLabel: 'Ctrl+Q',
+    async execute(services) {
+      const quit = quitBridge(services.wasm);
+      if (!quit) {
+        if (typeof window !== 'undefined' && typeof window.close === 'function') {
+          window.close();
+        }
+        return;
+      }
+
+      await runDesktopAction(services, t('hop.action.quitApp'), async () => {
+        const canClose = await quit.confirmWindowClose();
+        if (canClose) {
+          await quit.destroyCurrentWindow();
+        }
+      });
     },
   },
   {

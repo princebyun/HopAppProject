@@ -5,6 +5,7 @@
 const catalog = {
   "hop.menu.newWindow": "New Window",
   "hop.menu.exportPdf": "Export PDF",
+  "hop.menu.quit": "Quit",
   "hop.menu.toolbarLabels": "Show Toolbar Labels",
   "hop.menu.language": "Language",
   "hop.language.system": "System",
@@ -52,6 +53,7 @@ const catalog = {
   "hop.action.openFile": "Open file",
   "hop.action.clearRecent": "Clear recent documents",
   "hop.action.openNewWindow": "Open a new window",
+  "hop.action.quitApp": "Quit HOP",
   "hop.hf.header": "Header",
   "hop.hf.footer": "Footer",
   "hop.home.title": "Pick up where you left off",
@@ -60,6 +62,8 @@ const catalog = {
   "hop.home.openDescription": "Choose a file to open",
   "hop.home.newTitle": "New Document",
   "hop.home.newDescription": "Create a blank HWP document",
+  "hop.home.quitTitle": "Quit App",
+  "hop.home.quitDescription": "Close HOP",
   "hop.home.previous": "Previous",
   "hop.home.next": "Next",
   "hop.home.dropHint": "You can also drag a file into this window to open it.",
@@ -108,6 +112,12 @@ const catalog = {
   "hop.save.currentDocument": "this document",
   "hop.save.changedWhileReading": "The file changed while it was being read. Try again.",
   "hop.window.untitled": "Document",
+  "hop.touch.dragSelect": "Drag Select",
+  "hop.touch.dragSelectOn": "Drag Select ON",
+  "hop.touch.copy": "Copy",
+  "hop.touch.cut": "Cut",
+  "hop.touch.paste": "Paste",
+  "hop.touch.menu": "Menu ⋯",
 } as const;
 
 export default catalog;

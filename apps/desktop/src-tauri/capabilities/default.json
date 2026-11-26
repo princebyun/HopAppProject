@@ -3,6 +3,7 @@
   "identifier": "default",
   "description": "Default HOP desktop capability",
   "windows": ["main", "main*"],
+  "platforms": ["macOS", "windows", "linux"],
   "permissions": [
     "core:default",
     "core:window:allow-set-title",

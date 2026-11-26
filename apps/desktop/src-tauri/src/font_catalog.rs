@@ -46,11 +46,25 @@ pub fn desktop_extra_font_dirs() -> Vec<PathBuf> {
         }
     }
 
+    #[cfg(target_os = "android")]
+    {
+        let system_fonts = PathBuf::from("/system/fonts");
+        if system_fonts.is_dir() {
+            dirs.push(system_fonts);
+        }
+    }
+
     dedupe_existing_dirs(dirs)
 }
 
 pub fn pdf_font_dirs(app: &AppHandle) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(Some(extracted_dir)) = crate::android_bridge::ensure_pdf_font_extracted(app) {
+            dirs.push(PathBuf::from(extracted_dir));
+        }
+    }
     if let Ok(resource_dir) = app.path().resource_dir() {
         dirs.push(resource_dir.join("fonts/pdf"));
     }
@@ -191,6 +205,7 @@ fn style_name(style: fontdb::Style) -> &'static str {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
 }

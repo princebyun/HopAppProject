@@ -45,8 +45,28 @@ export function createToolbarPopup(host: HTMLElement, button: HTMLButtonElement,
   const open = () => {
     if (button.disabled) return;
     activePopups.get(doc)?.close();
+    if (panel.style) {
+      panel.style.left = '';
+      panel.style.right = '';
+    }
     setOpen(true);
     activePopups.set(doc, { host, button, close });
+    if (
+      panel.style &&
+      typeof panel.getBoundingClientRect === 'function' &&
+      typeof window !== 'undefined' &&
+      typeof requestAnimationFrame === 'function'
+    ) {
+      requestAnimationFrame(() => {
+        if (panel.hidden || !panel.style || typeof panel.getBoundingClientRect !== 'function') return;
+        const rect = panel.getBoundingClientRect();
+        const vw = window.innerWidth;
+        if (vw > 0 && rect.right > vw - 8) {
+          const shift = rect.right - (vw - 8);
+          panel.style.left = `${Math.max(8 - rect.left, -shift)}px`;
+        }
+      });
+    }
   };
   close();
   return { open, close, toggle: () => { if (panel.hidden) open(); else close(); } };

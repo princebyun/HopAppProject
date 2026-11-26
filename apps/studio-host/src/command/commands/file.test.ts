@@ -243,6 +243,20 @@ describe('file command desktop overrides', () => {
     expect(wasm.clearRecentDocuments).toHaveBeenCalledOnce();
     expect(eventBus.emit).toHaveBeenCalledWith('desktop-status', '최근 문서를 지웠습니다');
   });
+
+  it('confirms unsaved changes before quitting the app through file:quit', async () => {
+    const confirmWindowClose = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const destroyCurrentWindow = vi.fn().mockResolvedValue(undefined);
+    const wasm = { confirmWindowClose, destroyCurrentWindow };
+
+    await command('file:quit').execute(services({ wasm }) as never);
+    expect(confirmWindowClose).toHaveBeenCalledTimes(1);
+    expect(destroyCurrentWindow).not.toHaveBeenCalled();
+
+    await command('file:quit').execute(services({ wasm }) as never);
+    expect(confirmWindowClose).toHaveBeenCalledTimes(2);
+    expect(destroyCurrentWindow).toHaveBeenCalledTimes(1);
+  });
 });
 
 function command(id: string) {

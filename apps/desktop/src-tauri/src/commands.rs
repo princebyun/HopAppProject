@@ -8,6 +8,8 @@ use hop_rhwp_adapter::DocumentCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "android")]
+use tauri::Manager;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 use tauri_plugin_fs::FsExt;
 use uuid::Uuid;
@@ -173,13 +175,50 @@ fn note_platform_recent_document(_app: &AppHandle, _path: &Path) -> Result<(), S
 }
 
 #[tauri::command]
-pub fn render_document_preview(path: String) -> Result<String, String> {
-    let path = PathBuf::from(path);
-    ensure_document_open_path(&path)?;
-    let bytes = std::fs::read(&path)
+pub async fn render_document_preview(app: AppHandle, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "android")]
+        {
+            if let Some(svg) = recent_documents::read_cached_preview_svg(&app, &path) {
+                return Ok(svg);
+            }
+            if path.starts_with("content://") {
+                let picked = crate::android_bridge::read_uri_to_cache(&app, &path)?;
+                let temp_path = PathBuf::from(&picked.cache_path);
+                let bytes = std::fs::read(&temp_path).map_err(|e| {
+                    crate::state::cleanup_android_cached_doc_file(&temp_path);
+                    crate::ui_text::text_with("preview.readFailed", &[&picked.file_name, &e])
+                })?;
+                crate::state::cleanup_android_cached_doc_file(&temp_path);
+                let svg = render_preview_from_bytes(&bytes)?;
+                recent_documents::cache_preview_svg(&app, &path, &svg);
+                return Ok(svg);
+            }
+            let svg = render_preview_from_path(Path::new(&path))?;
+            recent_documents::cache_preview_svg(&app, &path, &svg);
+            Ok(svg)
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = &app;
+            render_preview_from_path(Path::new(&path))
+        }
+    })
+    .await
+    .map_err(|e| crate::ui_text::text_with("preview.renderFailed", &[&e]))?
+}
+
+pub(crate) fn render_preview_from_path(path: &Path) -> Result<String, String> {
+    ensure_document_open_path(path)?;
+    let bytes = std::fs::read(path)
         .map_err(|e| crate::ui_text::text_with("preview.readFailed", &[&path.display(), &e]))?;
+    render_preview_from_bytes(&bytes)
+}
+
+pub(crate) fn render_preview_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let core = editable_core_from_bytes(
-        &bytes,
+        bytes,
         crate::ui_text::text("doc.parseFailed"),
         crate::ui_text::text("preview.convertFailed"),
     )?;
@@ -273,50 +312,89 @@ pub fn export_pdf_from_hwp_path(
     open_after: bool,
 ) -> Result<String, String> {
     let job_id = Uuid::new_v4().to_string();
-
-    let staged_path = PathBuf::from(staged_path);
-    let bytes = std::fs::read(&staged_path).map_err(|e| {
-        crate::ui_text::text_with("pdf.stagingReadFailed", &[&staged_path.display(), &e])
-    })?;
-    let core = editable_core_from_bytes(
-        &bytes,
-        crate::ui_text::text("doc.bytesParseFailed"),
-        crate::ui_text::text("pdf.convertFailed"),
-    )?;
+    let core = load_core_from_staged_hwp(Path::new(&staged_path))?;
     export_pdf_from_core(&app, &job_id, &core, target_path, page_range, open_after)?;
     Ok(job_id)
 }
 
-#[tauri::command]
-pub fn reveal_in_folder(path: String) -> Result<(), String> {
-    let path = PathBuf::from(path);
-    let reveal_path = if path.is_dir() {
-        path.as_path()
-    } else {
-        path.parent()
-            .ok_or_else(|| crate::ui_text::text_with("reveal.notFound", &[&path.display()]))?
-    };
-    if !reveal_path.is_dir() {
-        return Err(crate::ui_text::text_with(
-            "reveal.notLocalDir",
-            &[&reveal_path.display()],
-        ));
-    }
-    open::that(reveal_path).map_err(|e| crate::ui_text::text_with("reveal.openFailed", &[&e]))
+pub(crate) fn load_core_from_staged_hwp(staged_path: &Path) -> Result<DocumentCore, String> {
+    let bytes = std::fs::read(staged_path).map_err(|e| {
+        crate::ui_text::text_with("pdf.stagingReadFailed", &[&staged_path.display(), &e])
+    })?;
+    editable_core_from_bytes(
+        &bytes,
+        crate::ui_text::text("doc.bytesParseFailed"),
+        crate::ui_text::text("pdf.convertFailed"),
+    )
 }
 
 #[tauri::command]
-pub fn print_webview(window: WebviewWindow) -> Result<(), String> {
-    window
-        .print()
-        .map_err(|e| crate::ui_text::text_with("print.dialogFailed", &[&e]))
+pub fn reveal_in_folder(path: String) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let path = PathBuf::from(path);
+        let reveal_path = if path.is_dir() {
+            path.as_path()
+        } else {
+            path.parent()
+                .ok_or_else(|| crate::ui_text::text_with("reveal.notFound", &[&path.display()]))?
+        };
+        if !reveal_path.is_dir() {
+            return Err(crate::ui_text::text_with(
+                "reveal.notLocalDir",
+                &[&reveal_path.display()],
+            ));
+        }
+        open::that(reveal_path).map_err(|e| crate::ui_text::text_with("reveal.openFailed", &[&e]))
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn print_webview(window: WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::android_bridge::print_current_webview(&app, "HOP")
+        })
+        .await
+        .map_err(|e| crate::ui_text::text_with("print.dialogFailed", &[&e]))?
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        window
+            .print()
+            .map_err(|e| crate::ui_text::text_with("print.dialogFailed", &[&e]))
+    }
 }
 
 #[tauri::command]
 pub fn destroy_current_window(window: WebviewWindow) -> Result<(), String> {
-    window
-        .destroy()
-        .map_err(|e| crate::ui_text::text_with("window.closeFailed", &[&e]))
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        crate::android_bridge::exit_app(window.app_handle())
+    }
+
+    #[cfg(target_os = "ios")]
+    {
+        let _ = window;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        window
+            .destroy()
+            .map_err(|e| crate::ui_text::text_with("window.closeFailed", &[&e]))
+    }
 }
 
 #[tauri::command]
@@ -330,6 +408,8 @@ pub fn desktop_platform() -> &'static str {
         "macos"
     } else if cfg!(windows) {
         "windows"
+    } else if cfg!(target_os = "android") {
+        "android"
     } else if cfg!(target_os = "linux") {
         "linux"
     } else {
@@ -347,7 +427,7 @@ pub fn read_local_font(path: String) -> Result<Vec<u8>, String> {
     crate::font_catalog::read_desktop_local_font(Path::new(&path))
 }
 
-fn allow_frontend_fs_file(app: &AppHandle, path: &Path) -> Result<(), String> {
+pub(crate) fn allow_frontend_fs_file(app: &AppHandle, path: &Path) -> Result<(), String> {
     let scope = app.fs_scope();
     scope
         .allow_file(path)
@@ -427,9 +507,18 @@ fn staged_sibling_path(target_path: &Path, marker: &str, suffix: &str) -> Result
 
 #[tauri::command]
 pub async fn create_editor_window(app: AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::windows::create_editor_window(&app))
-        .await
-        .map_err(|e| crate::ui_text::text_with("window.createJobFailed", &[&e]))?
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = app;
+        Err(crate::ui_text::text("window.androidUnsupported").to_string())
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        tauri::async_runtime::spawn_blocking(move || crate::windows::create_editor_window(&app))
+            .await
+            .map_err(|e| crate::ui_text::text_with("window.createJobFailed", &[&e]))?
+    }
 }
 
 fn export_pdf_from_core(
@@ -453,9 +542,16 @@ fn export_pdf_from_core(
     )?;
 
     if open_after {
-        open::that(&path).map_err(|e| {
-            crate::ui_text::text_with("pdf.openAfterFailed", &[&path.display(), &e])
-        })?;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            open::that(&path).map_err(|e| {
+                crate::ui_text::text_with("pdf.openAfterFailed", &[&path.display(), &e])
+            })?;
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let _ = &path;
+        }
     }
 
     emit_progress(
@@ -469,7 +565,7 @@ fn export_pdf_from_core(
     Ok(())
 }
 
-fn emit_progress(app: &AppHandle, job_id: &str, phase: &str, done: u32, total: u32, message: &str) {
+pub(crate) fn emit_progress(app: &AppHandle, job_id: &str, phase: &str, done: u32, total: u32, message: &str) {
     let _ = app.emit(
         "hop-job-progress",
         JobProgress {

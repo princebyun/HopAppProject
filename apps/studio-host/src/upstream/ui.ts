@@ -7,3 +7,5 @@ export { ParaShapeDialog } from '@upstream/ui/para-shape-dialog';
 export { initStyleToolbarOverflow } from '@upstream/ui/style-toolbar-overflow';
 export { showHwpPasswordDialog } from '@upstream/ui/hwp-password-dialog';
 export { MODAL_DIALOG_CLOSED_EVENT } from '@upstream/ui/dialog';
+export { showToast } from '@upstream/ui/toast';
+export { closeToolbarSplitMenus, setToolbarSplitOpen } from '@upstream/ui/toolbar-split-menu';

@@ -1,0 +1,108 @@
+/* ============================================================================
+   Mobile Touch Quickbar & Selection Handles
+   Uses CSS theme tokens exclusively (no hardcoded hex values).
+   ============================================================================ */
+
+/* Enlarge visual object resize & rotate handles on coarse touchscreens */
+@media (pointer: coarse) {
+  .table-object-layer > div[style*="width:8px"],
+  .table-object-layer > div[style*="width: 8px"],
+  .table-object-layer > div[style*="width:10px"],
+  .table-object-layer > div[style*="width: 10px"] {
+    transform: scale(1.85);
+    transform-origin: center;
+  }
+}
+
+/* Floating Touch Quick Action Bar (.hop-touch-quickbar) */
+.hop-touch-quickbar {
+  position: fixed;
+  right: max(12px, var(--android-inset-right, env(safe-area-inset-right, 12px)));
+  bottom: calc(var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)) + 34px);
+  z-index: 8500;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--ui-border);
+  box-shadow: var(--shadow-dropdown);
+}
+
+.hop-touch-quickbar[hidden] {
+  display: none !important;
+}
+
+.hop-touch-btn {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  padding: 6px 10px;
+  line-height: 1.1;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.hop-touch-btn:active {
+  background: var(--ui-hover-strong);
+}
+
+.hop-touch-mode-btn.active {
+  background: var(--color-primary);
+  color: var(--ui-text-on-accent);
+  border-color: var(--color-primary);
+}
+
+/* Draggable Touch Selection Teardrop Handles (.hop-sel-handle) */
+.hop-sel-handle {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  margin-top: -4px;
+  z-index: 15;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+}
+
+.hop-sel-handle[hidden] {
+  display: none !important;
+}
+
+.hop-sel-handle-pin {
+  width: 20px;
+  height: 20px;
+  background: var(--color-primary);
+  border: 2px solid var(--color-surface);
+  box-shadow: var(--shadow-dropdown);
+  box-sizing: border-box;
+}
+
+.hop-sel-handle-start .hop-sel-handle-pin {
+  border-radius: 50% 0 50% 50%;
+  transform: translateX(-8px);
+}
+
+.hop-sel-handle-end .hop-sel-handle-pin {
+  border-radius: 0 50% 50% 50%;
+  transform: translateX(8px);
+}
+
+/* Tighten quickbar bottom spacing when virtual keyboard is open or in compact landscape */
+html[data-ime-open="true"] .hop-touch-quickbar {
+  bottom: calc(var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)) + 8px);
+}
+
+@media (max-height: 520px) and (max-width: 1023px) {
+  .hop-touch-quickbar {
+    bottom: max(8px, var(--android-inset-bottom, env(safe-area-inset-bottom, 8px)));
+  }
+}

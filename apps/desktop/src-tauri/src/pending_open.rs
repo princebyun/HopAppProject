@@ -8,13 +8,14 @@ pub struct PendingOpenPaths {
 }
 
 impl PendingOpenPaths {
+    #[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
     pub fn queue_global(&self, paths: impl IntoIterator<Item = String>) {
         if let Ok(mut pending) = self.global.lock() {
             pending.extend(paths);
         }
     }
 
-    #[cfg(any(test, not(target_os = "macos")))]
+    #[cfg(any(test, all(not(target_os = "macos"), not(any(target_os = "android", target_os = "ios")))))]
     pub fn queue_for_window(&self, window_label: &str, paths: impl IntoIterator<Item = String>) {
         let mut paths = paths.into_iter().peekable();
         if paths.peek().is_none() {
@@ -29,6 +30,7 @@ impl PendingOpenPaths {
         }
     }
 
+    #[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
     pub fn discard_for_window(&self, window_label: &str) {
         if let Ok(mut pending) = self.by_window.lock() {
             pending.remove(window_label);

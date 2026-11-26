@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+mod android_bridge;
+mod android_commands;
 mod app_quit;
 mod commands;
 mod font_catalog;
@@ -9,20 +12,31 @@ mod macos_recent_documents;
 mod menu;
 mod pdf_export;
 mod pdf_font_fallbacks;
+mod pdf_image_orientation;
 mod pending_open;
 mod recent_documents;
 mod state;
 mod ui_text;
-#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod updates;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod windows;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::path::{Path, PathBuf};
-use std::{env, ffi::OsStr};
+#[cfg(all(not(target_os = "macos"), not(any(target_os = "android", target_os = "ios"))))]
+use std::env;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use tauri::RunEvent;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::{AppHandle, Emitter, Manager};
 
+use android_commands::{
+    android_create_save_document, android_export_pdf_from_hwp_path, android_open_content_uri,
+    android_pick_document, android_prepare_staged_hwp_pdf_export, android_prepare_staged_hwp_save,
+    android_record_recent_document, android_save_to_uri, android_take_pending_open_docs,
+};
 use commands::{
     cancel_app_quit, check_external_modification, clear_recent_documents, close_document,
     commit_staged_hwp_save, create_document, create_editor_window, desktop_platform,
@@ -36,17 +50,24 @@ use commands::{
 use state::AppState;
 use updates::{get_update_state, restart_to_apply_update, start_update_install};
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
     linux_runtime::apply_linux_runtime_fixes();
 
-    let app = tauri::Builder::default()
-        .enable_macos_default_menu(false)
+    let builder = tauri::Builder::default()
         .manage(AppState::default())
         .plugin(tauri_plugin_log::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_store::Builder::default().build());
+
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android_bridge::init());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .enable_macos_default_menu(false)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -63,20 +84,25 @@ pub fn run() {
                     open_paths_in_new_windows(&app, paths);
                 });
             }
-        }))
-        .setup(|app| {
-            #[cfg(target_os = "macos")]
-            menu::install(app)?;
-            #[cfg(not(target_os = "macos"))]
-            app.set_menu(tauri::menu::Menu::new(app)?)?;
-            #[cfg(not(target_os = "macos"))]
-            queue_open_paths(app.handle(), startup_document_paths());
-            if let Some(window) = app.get_webview_window("main") {
-                windows::install_editor_window_minimum(&window);
-                windows::configure_editor_webview(app.handle(), &window);
+        }));
+
+    let app = builder
+        .setup(|_app| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let app = _app;
+                #[cfg(target_os = "macos")]
+                menu::install(app)?;
+                #[cfg(not(target_os = "macos"))]
+                app.set_menu(tauri::menu::Menu::new(app)?)?;
+                #[cfg(not(target_os = "macos"))]
+                queue_open_paths(app.handle(), startup_document_paths());
+                if let Some(window) = app.get_webview_window("main") {
+                    windows::install_editor_window_minimum(&window);
+                    windows::configure_editor_webview(app.handle(), &window);
+                }
+                updates::install_startup_update_check(app.handle());
             }
-            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-            updates::install_startup_update_check(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -112,9 +138,18 @@ pub fn run() {
             start_update_install,
             restart_to_apply_update,
             init_ui_locale,
+            android_pick_document,
+            android_open_content_uri,
+            android_take_pending_open_docs,
+            android_create_save_document,
+            android_prepare_staged_hwp_save,
+            android_prepare_staged_hwp_pdf_export,
+            android_save_to_uri,
+            android_record_recent_document,
+            android_export_pdf_from_hwp_path,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build HOP desktop app");
+        .expect("failed to build HOP app");
 
     app.run(|_app, _event| {
         #[cfg(target_os = "macos")]
@@ -139,6 +174,7 @@ pub fn run() {
     });
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn queue_open_paths(app: &AppHandle, paths: Vec<String>) {
     if paths.is_empty() {
         return;
@@ -156,7 +192,7 @@ fn queue_open_paths(app: &AppHandle, paths: Vec<String>) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(any(target_os = "android", target_os = "ios"))))]
 fn open_paths_in_new_windows(app: &AppHandle, paths: Vec<String>) {
     for path in paths {
         if let Err(error) = open_path_in_new_window(app, path) {
@@ -165,7 +201,7 @@ fn open_paths_in_new_windows(app: &AppHandle, paths: Vec<String>) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(any(target_os = "android", target_os = "ios"))))]
 fn open_path_in_new_window(app: &AppHandle, path: String) -> Result<(), String> {
     let label = crate::windows::new_editor_window_label();
     app.state::<AppState>()
@@ -180,6 +216,7 @@ fn open_path_in_new_window(app: &AppHandle, path: String) -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn document_paths_from_args(args: &[String], cwd: &str) -> Vec<String> {
     let cwd = Path::new(cwd);
     args.iter()
@@ -188,7 +225,7 @@ fn document_paths_from_args(args: &[String], cwd: &str) -> Vec<String> {
         .collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(any(target_os = "android", target_os = "ios"))))]
 fn startup_document_paths() -> Vec<String> {
     let cwd = env::current_dir().ok();
     env::args_os()
@@ -197,6 +234,7 @@ fn startup_document_paths() -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn document_path_from_os_arg(arg: &OsStr, cwd: Option<&Path>) -> Option<String> {
     if let Some(arg) = arg.to_str() {
         if let Ok(url) = tauri::Url::parse(arg) {
@@ -214,6 +252,7 @@ fn document_path_from_os_arg(arg: &OsStr, cwd: Option<&Path>) -> Option<String> 
     document_path_from_path(resolved)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn document_path_from_path(path: impl AsRef<Path>) -> Option<String> {
     let path = path.as_ref();
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();

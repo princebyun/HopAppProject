@@ -28,3 +28,5 @@
 @import '@/styles/responsive.css';
 @import './styles/toolbar-labels.css';
 @import './styles/color-picker.css';
+@import './styles/android.css';
+@import './styles/mobile-touch.css';

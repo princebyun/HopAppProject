@@ -24,7 +24,10 @@ pub fn export_core_to_pdf(
         let svg = core
             .render_page_svg_native(*page)
             .map_err(|e| crate::ui_text::text_with("pdf.pageRenderFailed", &[&(page + 1), &e]))?;
-        svg_pages.push(add_font_fallbacks(&svg));
+        let svg_with_fonts = add_font_fallbacks(&svg);
+        svg_pages.push(crate::pdf_image_orientation::normalize_svg_image_orientations(
+            &svg_with_fonts,
+        ));
         on_progress(
             "render",
             idx as u32 + 1,

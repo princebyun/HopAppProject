@@ -25,6 +25,27 @@ pub struct DocumentWarning {
     pub message: String,
 }
 
+fn default_writable() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidPickedDocument {
+    pub cache_path: String,
+    pub content_uri: Option<String>,
+    pub file_name: String,
+    #[serde(default = "default_writable")]
+    pub writable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidCreatedDocument {
+    pub content_uri: String,
+    pub file_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentOpenResult {
@@ -166,16 +187,29 @@ impl DocumentSessionManager {
     }
 
     pub fn close_document(&mut self, doc_id: &str) -> Result<(), String> {
-        self.sessions
+        let removed = self
+            .sessions
             .remove(doc_id)
             .ok_or_else(|| crate::ui_text::text_with("session.notFound", &[&doc_id]))?;
+        #[cfg(target_os = "android")]
+        if let Some(source_path) = removed.source_path.as_deref() {
+            cleanup_android_cached_doc_file(source_path);
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = removed;
         if self.active_doc_id.as_deref() == Some(doc_id) {
             self.active_doc_id = self.sessions.keys().next().cloned();
         }
         Ok(())
     }
 
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn active_source_path(&self) -> Option<PathBuf> {
+        let active_id = self.active_doc_id.as_deref()?;
+        self.sessions.get(active_id)?.source_path.clone()
+    }
+
+    #[cfg(all(not(debug_assertions), not(any(target_os = "android", target_os = "ios"))))]
     pub fn has_dirty_sessions(&self) -> bool {
         self.sessions.values().any(|session| session.dirty)
     }
@@ -215,6 +249,68 @@ impl DocumentSessionManager {
         let _ = std::fs::remove_file(&staged_path);
         Ok(session.save_result())
     }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn verify_staged_hwp_save(
+        &self,
+        doc_id: &str,
+        staged_path: &Path,
+        expected_revision: Option<u64>,
+    ) -> Result<(Vec<u8>, DocumentCore), String> {
+        let session = self.session(doc_id)?;
+        session.check_revision(expected_revision)?;
+        let bytes = std::fs::read(staged_path).map_err(|e| {
+            crate::ui_text::text_with("save.stagingReadFailed", &[&staged_path.display(), &e])
+        })?;
+        let core = editable_core_from_bytes(
+            &bytes,
+            crate::ui_text::text("save.verifyFailed"),
+            crate::ui_text::text("save.convertFailed"),
+        )?;
+        Ok((bytes, core))
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn finalize_android_hwp_save(
+        &mut self,
+        doc_id: &str,
+        content_uri: String,
+        bytes: &[u8],
+        core: DocumentCore,
+    ) -> Result<SaveResult, String> {
+        let session = self.session_mut(doc_id)?;
+        if let Some(local_cache) = session.source_path.as_deref() {
+            let _ = atomic_write(local_cache, bytes);
+            let _ = session.refresh_source_fingerprint_from_bytes(bytes);
+        }
+        session.page_count = core.page_count();
+        session.core = Some(core);
+        session.source_format = DocumentFormat::Hwp;
+        session.revision += 1;
+        session.dirty = false;
+        session.page_svg_cache.clear();
+        let mut result = session.save_result();
+        result.source_path = Some(content_uri);
+        Ok(result)
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn cleanup_android_cached_doc_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    if let Some(parent) = path.parent() {
+        let is_android_doc_slot = parent
+            .parent()
+            .and_then(|root| root.file_name())
+            .and_then(|name| name.to_str())
+            == Some("android-docs");
+        if is_android_doc_slot {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+}
+
+impl DocumentSessionManager {
 
     pub fn external_modification_status(
         &self,

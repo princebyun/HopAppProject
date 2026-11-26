@@ -2107,7 +2107,9 @@ dependencies = [
 name = "hop-desktop"
 version = "0.5.4"
 dependencies = [
+ "base64 0.22.1",
  "hop-rhwp-adapter",
+ "image",
  "objc2-app-kit",
  "objc2-foundation",
  "open",

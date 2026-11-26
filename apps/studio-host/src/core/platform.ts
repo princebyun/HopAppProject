@@ -1,4 +1,4 @@
-export type DesktopPlatform = 'macos' | 'windows' | 'linux' | 'unknown';
+export type DesktopPlatform = 'macos' | 'windows' | 'linux' | 'android' | 'unknown';
 
 type NavigatorLike = Pick<Navigator, 'platform' | 'userAgent'> | undefined;
 type ModifierEvent = Pick<KeyboardEvent, 'ctrlKey' | 'metaKey'>;
@@ -14,6 +14,7 @@ export function detectDesktopPlatform(
   const platform = (nav?.platform ?? '').toLowerCase();
   const userAgent = (nav?.userAgent ?? '').toLowerCase();
 
+  if (userAgent.includes('android') || platform.includes('android')) return 'android';
   if (platform.includes('mac') || userAgent.includes('mac os')) return 'macos';
   if (platform.includes('win') || userAgent.includes('windows')) return 'windows';
   if (platform.includes('linux') || userAgent.includes('linux')) return 'linux';
@@ -62,7 +63,10 @@ export function normalizeShortcutLabel(
 }
 
 async function invokeDesktopPlatform(): Promise<DesktopPlatform> {
-  if (typeof window === 'undefined' || window.location?.protocol !== 'tauri:') {
+  if (
+    typeof window === 'undefined'
+    || (!('__TAURI_INTERNALS__' in window) && window.location?.protocol !== 'tauri:')
+  ) {
     return detectDesktopPlatform();
   }
 
