@@ -132,7 +132,7 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 ### 3.5 주의할 기술 메모 (재작업·오류 방지)
 - `apps/desktop/src-tauri/gen/android/tauri.settings.gradle`은 `cargo`/Tauri가 로컬 `.cargo/registry` 경로로 자동 생성합니다. `.gitignore`로 제외되어 있으므로 수동 커밋하지 마세요.
 - 새 클론 환경에서는 `apps/desktop/src-tauri/gen/android/app/src/main/java/com/planbyun/hop/generated` 디렉터리가 비어 있어 `tauri` `build.rs`의 `canonicalize`가 실패할 수 있으므로, `scripts/build-android-apk.mjs`가 빌드 전 해당 디렉터리를 자동 생성합니다.
-- Android 공유 스토리지(`/mnt/shared`) 마운트 환경에서 `third_party/rhwp`(약 81,700개 파일)를 직접 체크아웃하면 호스트 파일시스템 열기 제한(`Too many open files`)에 걸릴 수 있습니다. ARM64 Linux VM에서 로컬 빌드할 때는 네이티브 ext4 경로(예: `/home/droid/hop-build`)에서 빌드한 뒤 최종 APK만 `dist-apk/`로 복사하세요.
+- Android 공유 스토리지(`/mnt/shared`) 마운트 환경에서 `third_party/rhwp`(약 81,700개 파일)를 직접 체크아웃하면 호스트 파일시스템 열기 제한(`Too many open files`)에 걸릴 수 있습니다. ARM64 Linux VM에서 로컬 빌드할 때는 네이티브 ext4 경로(예: `/home/droid/hop-build`)에서 **Debug 빌드를 생략하고 Release APK만 빌드**한 뒤 최종 APK를 `dist-apk/`로 복사하고, 디스크 용량 절약을 위해 `apps/desktop/src-tauri/target/`과 `apps/desktop/src-tauri/gen/android/app/build/` 캐시를 즉시 정리합니다(`GEMINI.md` 기본 정책 참고).
 - `apps/studio-host/src/command/commands/file.ts`의 `hopOnlyCommands`에서 `file:export-pdf` 항목은 `tests/rhwp-baseline.test.mjs` 정규식 검사를 위해 배열의 마지막 위치에 유지해야 합니다.
 - Windows 환경(`core.autocrlf=true`, 경로 구분자 `\`)에서는 `node --test tests/rhwp-baseline.test.mjs`와 `tests/rhwp-boundary.test.mjs` 일부가 CRLF/백슬래시 차이로 실패할 수 있습니다. `tests/hop-version.test.mjs`, `test:studio`, `test:desktop`, `clippy:desktop` 결과와 분리해 판단하세요.
 - `pnpm run build:studio`의 `apps/studio-host/src/core/mobile-touch-adapter.test.ts`·`mobile-viewport.test.ts` 등에서는 `requestAnimationFrame` 목 콜백을 배열 큐(`rafQueue`)로 관리해 TypeScript `never` 좁히기 오류를 방지했습니다.
@@ -187,6 +187,29 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 ## 6. 세션 인수인계 기록 (Handover Log)
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
+
+### [2026-11-30] (ARM64 Linux) 로컬 빌드 폴더(`/home/droid/hop-build`) 정리 및 Release 전용·캐시 자동 정리 정책 수립
+- **기준 커밋**: `1494b83` 기반 → 이번 세션 변경 사항(`GEMINI.md`, `docs/HANDOFF.md`) 커밋으로 `origin/main` 반영
+- **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
+- **작업 환경**: Debian 13 (trixie) `aarch64` Linux (Android 16 AVF VM) / Antigravity
+- **완료된 작업**:
+  1. `/mnt/shared/projects/HopAppProject`(`virtiofs`)와 네이티브 ext4(`/home/droid/hop-build`) 간 로컬 APK 빌드 제약 확인 및 삭제 전 안전 점검 완료(`scripts/build-android-apk.mjs` 원격 동일, Release APK `dist-apk/` 보관, 서명 키 `/home/droid/.hop-signing/` 바이트 일치 확인)
+  2. 대용량 로컬 빌드 폴더 `/home/droid/hop-build`(`18,664 MB`, 약 `18.23 GiB`) 안전 삭제 완료 → `/dev/root` 사용량 `27G (44%)` → `8.7G (14%)`로 **`18,564 MB`(약 `18.13 GiB`)** 확보(남은 용량 `36G` → `54G`)
+  3. 프로젝트 영구 규칙 파일 `GEMINI.md` 신규 추가: 향후 ARM64 Linux 로컬 APK 빌드 시 **Debug 생략 + Release APK만 빌드 + `apksigner verify` 검증·`dist-apk/` 복사 + `apps/desktop/src-tauri/target/` 및 `apps/desktop/src-tauri/gen/android/app/build/` 즉시 삭제**(`third_party/rhwp`·`node_modules` 유지)를 기본 정책으로 고정
+  4. `origin/main`(`1494b83`, GitHub Actions APK 워크플로 제거 및 로컬 빌드 기준 확정) 동기화 후 `docs/HANDOFF.md` 3.5장·6장 최신화
+- **검증 및 APK 상태**:
+  - 앱 코드·빌드 스크립트·`third_party/rhwp` 무변경 (문서 및 에이전트 규칙 파일만 변경)
+  - 보안 점검: `git status --short`에 키스토어·비밀번호·`dist-apk/`·바이너리 미포함 확인
+  - 기존 검증 완료 Release APK 유지: `dist-apk/HOP-0.5.4-android-arm64-release.apk` (`52.26 MB`, v2 서명 검증 통과)
+  - 로컬 빌드 도구(`~/Android`, `~/.local`, `~/.cargo`) 및 서명 키(`/home/droid/.hop-signing/`) 정상 유지
+- **남은 이슈**:
+  - Windows PC 빌드(원래 키 `c37533dc…`)와 ARM64 Linux 빌드(Linux 기기 로컬 키 `/home/droid/.hop-signing/`)의 서명이 다름 → 기기에 서로 바꿔 설치할 때는 기존 앱 삭제 필요(서명 통일 시 Windows `hop-release.keystore`를 Linux 기기로 안전하게 전달 필요, Git·메신저 평문 전달 금지)
+  - `/home/droid/hop-build`가 현재 삭제된 상태이므로, 다음 ARM64 Linux 로컬 APK 빌드 시 1회에 한해 `--depth 1` 재클론·서브모듈 초기화 및 초기 컴파일 시간 소요(이후에는 `GEMINI.md` 정책에 따라 `target/`·`app/build/` 캐시만 정리하고 `third_party/rhwp`·`node_modules` 유지)
+  - 저장소 `Settings → Actions → General → Disable actions` 적용 후 push 시 HOP CI 미실행 여부 확인
+- **다음 할 일**:
+  1. 갤럭시 S25/S26 울트라 및 갤럭시 탭 S11 실기기에서 `HOP-0.5.4-android-arm64-release.apk` 설치 후 IME 커서 가시성, 120Hz 드래그 선택, 분할 화면 전환 실사용 점검
+  2. (선택) Windows PC의 `hop-release.keystore`를 ARM64 Linux 기기(`/home/droid/.hop-signing/`)로 안전하게 옮겨 PC·Linux 로컬 빌드 간 서명 키 통일
+  3. 추후 ARM64 Linux에서 로컬 APK 재빌드 시 `GEMINI.md` 정책(Debug 생략 + Release 빌드 + 빌드 후 캐시 즉시 정리) 적용
 
 ### [2026-11-30] (Windows 작업 PC) GitHub Actions APK 워크플로 제거, 전체 검증 및 APK 재빌드
 - **기준 커밋**: `679a8d7` 이후 이 기록이 포함된 커밋으로 `origin/main`에 반영 (`.github/workflows/android-apk.yml` 삭제, `docs/HANDOFF.md` 갱신)
