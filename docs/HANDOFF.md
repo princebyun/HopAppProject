@@ -129,6 +129,8 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 
 ### 3.5 주의할 기술 메모 (재작업·오류 방지)
 - `apps/desktop/src-tauri/gen/android/tauri.settings.gradle`은 `cargo`/Tauri가 로컬 `.cargo/registry` 경로로 자동 생성합니다. `.gitignore`로 제외되어 있으므로 수동 커밋하지 마세요.
+- 새 클론 환경에서는 `apps/desktop/src-tauri/gen/android/app/src/main/java/com/planbyun/hop/generated` 디렉터리가 비어 있어 `tauri` `build.rs`의 `canonicalize`가 실패할 수 있으므로, `scripts/build-android-apk.mjs`가 빌드 전 해당 디렉터리를 자동 생성합니다.
+- Android 공유 스토리지(`/mnt/shared`) 마운트 환경에서 `third_party/rhwp`(약 81,700개 파일)를 직접 체크아웃하면 호스트 파일시스템 열기 제한(`Too many open files`)에 걸릴 수 있습니다. ARM64 Linux VM에서 로컬 빌드할 때는 네이티브 ext4 경로(예: `/home/droid/hop-build`)에서 빌드한 뒤 최종 APK만 `dist-apk/`로 복사하세요.
 - `apps/studio-host/src/command/commands/file.ts`의 `hopOnlyCommands`에서 `file:export-pdf` 항목은 `tests/rhwp-baseline.test.mjs` 정규식 검사를 위해 배열의 마지막 위치에 유지해야 합니다.
 - Windows 환경(`core.autocrlf=true`, 경로 구분자 `\`)에서는 `node --test tests/rhwp-baseline.test.mjs`와 `tests/rhwp-boundary.test.mjs` 일부가 CRLF/백슬래시 차이로 실패할 수 있습니다. `tests/hop-version.test.mjs`, `test:studio`, `test:desktop`, `clippy:desktop` 결과와 분리해 판단하세요.
 - `pnpm run build:studio`의 `apps/studio-host/src/core/mobile-touch-adapter.test.ts`·`mobile-viewport.test.ts` 등에서는 `requestAnimationFrame` 목 콜백을 배열 큐(`rafQueue`)로 관리해 TypeScript `never` 좁히기 오류를 방지했습니다.
@@ -201,19 +203,33 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
 
-### [2026-11-30] GitHub Actions Android APK 자동 빌드 워크플로 추가 및 Linux CI 호환 보강
-- **기준 커밋**: `cb0e3f0` 이후 (이번 커밋으로 `origin/main` 반영)
-- **작업 환경**: Debian 13 (trixie) `aarch64` Linux (ARM64) / Antigravity
+### [2026-11-30] GitHub Actions Android APK 워크플로 추가, 빌드 스크립트 보강 및 ARM64 Linux 로컬 Release APK 빌드 완료
+- **기준 커밋**: `2220a90` 이후 (이번 커밋으로 `main` 반영)
+- **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
+- **작업 환경**: Debian 13 (trixie) `aarch64` Linux (Android 16 AVF VM, 8코어, RAM 5.6 GB) / Antigravity
+  - 네이티브 ARM64: Node `v24.22.3`, `pnpm@10.33.0`, Rust `1.93.1` (`aarch64-linux-android` + `clippy`), Temurin JDK `17.0.21.1`
+  - `qemu-user-static` + Debian `amd64` 런타임(`libc6:amd64`, `libstdc++6:amd64`, `zlib1g:amd64`, `libtinfo6:amd64`)으로 Google 공식 Android SDK 36 · Build-Tools `36.0.0` · NDK `27.2.12479018` 실행
 - **완료된 작업**:
-  1. `.github/workflows/android-apk.yml` (**HOP Android APK**) 신규 추가: `ubuntu-24.04`에서 Node 24·Corepack(`pnpm`)·Rust `1.93.1`(`aarch64-linux-android` + `clippy`)·JDK 17·Android SDK API 36·NDK 27 환경으로 Release/Debug APK 빌드, `apksigner verify` 검증, `SHA256SUMS.txt` 생성, Artifact 업로드 및 선택적 Draft Release 첨부 지원
-  2. `scripts/build-android-apk.mjs` Linux CI 호환 보강: 비-Windows 환경에서 `gradlew` 실행 권한(`0755`) 부여, `app/tauri.properties` 미존재 시에만 `package.json` 버전 기준 자동 생성(기존 작업 PC 파일 무변경), 미서명 Release APK(`app-arm64-release-unsigned.apk`) 안전 수집
-  3. `docs/HANDOFF.md` 3.6장에 GitHub Actions APK 빌드 및 Secrets 등록 절차 추가
+  1. `.github/workflows/android-apk.yml` (**HOP Android APK**) 신규 추가: `ubuntu-24.04`에서 `workflow_dispatch`로 Release/Debug APK 빌드, 선행 테스트(`run_checks`), GitHub Secrets 서명 또는 임시 키 서명(`sign_release_with_temp_key`), `apksigner verify` 검증, `SHA256SUMS.txt` 생성, Artifact 업로드 및 선택적 Draft Release 첨부 지원
+  2. `scripts/build-android-apk.mjs` 새 클론·Linux CI 호환 보강:
+     - `cargo build` 전 `WRY_ANDROID_KOTLIN_FILES_OUT_DIR`(`generated/`) 자동 생성(새 클론에서 `tauri` `build.rs`의 `canonicalize` 패닉 수정)
+     - 비-Windows 환경에서 `gradlew` 실행 권한(`0755`) 자동 부여
+     - `app/tauri.properties` 미존재 시에만 `package.json` 버전 기준 자동 생성(기존 작업 PC 파일 무변경)
+     - 키스토어 미배치 시 미서명 Release APK(`app-arm64-release-unsigned.apk`) 안전 수집
+  3. ARM64 Linux 로컬 빌드 환경 구축 및 네이티브 ext4(`/home/droid/hop-build`)에서 서명된 Release APK 생성 후 `dist-apk/HOP-0.5.4-android-arm64-release.apk` 복사 완료(로컬 서명 키는 `/home/droid/.hop-signing/`에 `chmod 600` 보관, Git 미추적)
+  4. `docs/HANDOFF.md` 3.5·3.6장 및 6장 인수인계 기록 최신화
 - **검증 및 APK 상태**:
-  - `.github/workflows/android-apk.yml` YAML 구문 파싱 검증 통과, `third_party/rhwp` 서브모듈 무변경
-  - 로컬 ARM64 Linux에는 Node/Rust/Android SDK 미설치로 GitHub Actions(`run_checks: true`)에서 전체 테스트 및 APK 빌드 실행 예정
-- **미해결 이슈 / 다음 작업 예정**:
-  - GitHub Actions `HOP Android APK` 워크플로 실행 후 산출 APK 및 검증 로그 확인
-  - 필요 시 기존 Windows PC의 `hop-release.keystore`를 GitHub Secrets(`ANDROID_KEYSTORE_*`)에 등록해 정식 서명 Release APK 자동 생성
+  - `test:studio`: 26개 파일, 190개 테스트 통과 / `build:studio`: 통과 (`2.00s`)
+  - `.github/workflows/android-apk.yml`: YAML 파싱 검증 통과 / `third_party/rhwp`: 무변경 확인
+  - `dist-apk/HOP-0.5.4-android-arm64-release.apk` (`52.26 MB`, SHA-256 `e8fc6a9ec456463c7f77b3d40fd04e5d9ed6df7e6e45b7a90bf6998a2982cb1d`, `apksigner verify` v2 서명 검증 통과)
+  - `test:desktop` / `clippy:desktop`: 이 ARM64 VM에 데스크톱 GTK/WebKitGTK 개발 라이브러리가 없어 미실행 (작업 PC 또는 GitHub Actions `run_checks: true`에서 검증)
+- **남은 이슈**:
+  - 이번 로컬 Release APK는 이 기기에서 새로 생성한 로컬 키로 서명되었으므로, 이전 Windows PC 키스토어로 설치된 HOP 앱이 있다면 기기에서 기존 앱 삭제 후 설치 필요(서명 통일을 원하면 기존 Windows `hop-release.keystore`를 이 기기 또는 GitHub Secrets `ANDROID_KEYSTORE_*`로 전달 필요)
+  - 이 ARM64 Linux 기기에는 GitHub Push 인증(PAT 또는 SSH 키)이 미설정 상태여서, 인증 설정 전에는 원격 `origin/main` Push가 차단됨
+- **다음 할 일**:
+  1. `origin/main`에 누적 커밋 Push 후 GitHub Actions **HOP Android APK** 워크플로(`run_checks: true`) 동작 검증
+  2. 생성된 `HOP-0.5.4-android-arm64-release.apk`를 갤럭시 S25/S26 울트라 및 갤럭시 탭 S11 실기기에 설치해 IME 커서 가시성, 120Hz 드래그 선택, 분할 화면 전환 실사용 점검
+  3. (선택) 기존 Windows PC의 `hop-release.keystore`를 GitHub Secrets(`ANDROID_KEYSTORE_*`)에 등록해 PC·CI 빌드 간 서명 키 통일 및 GitHub Releases 배포 자동화 검토
 
 ### [2026-11-27] Android 모바일·태블릿 포팅, 터치/성능 최적화, APK 검증 및 초기 Push 완료
 - **기준 커밋**: `212d0ae` (`origin/main` — `https://github.com/princebyun/HopAppProject.git`)

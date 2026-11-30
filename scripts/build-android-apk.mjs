@@ -99,6 +99,16 @@ function buildToolEnv(javaHome, sdkDir, ndkDir, ndkBin) {
   const clangxx = join(ndkBin, clangxxName);
   const ar = join(ndkBin, arName);
 
+  const wryKotlinOutDir = join(
+    ANDROID_MAIN_DIR,
+    'java',
+    'com',
+    'planbyun',
+    'hop',
+    'generated',
+  );
+  mkdirSync(wryKotlinOutDir, { recursive: true });
+
   return {
     ...process.env,
     JAVA_HOME: javaHome,
@@ -110,14 +120,7 @@ function buildToolEnv(javaHome, sdkDir, ndkDir, ndkBin) {
     TAURI_ANDROID_PACKAGE_UNESCAPED: 'com.planbyun.hop',
     WRY_ANDROID_PACKAGE: 'com.planbyun.hop',
     WRY_ANDROID_LIBRARY: 'hop_desktop',
-    WRY_ANDROID_KOTLIN_FILES_OUT_DIR: join(
-      ANDROID_MAIN_DIR,
-      'java',
-      'com',
-      'planbyun',
-      'hop',
-      'generated',
-    ),
+    WRY_ANDROID_KOTLIN_FILES_OUT_DIR: wryKotlinOutDir,
     CC_aarch64_linux_android: clang,
     CXX_aarch64_linux_android: clangxx,
     AR_aarch64_linux_android: ar,
