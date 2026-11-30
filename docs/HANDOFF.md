@@ -133,6 +133,23 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 - Windows 환경(`core.autocrlf=true`, 경로 구분자 `\`)에서는 `node --test tests/rhwp-baseline.test.mjs`와 `tests/rhwp-boundary.test.mjs` 일부가 CRLF/백슬래시 차이로 실패할 수 있습니다. `tests/hop-version.test.mjs`, `test:studio`, `test:desktop`, `clippy:desktop` 결과와 분리해 판단하세요.
 - `pnpm run build:studio`의 `apps/studio-host/src/core/mobile-touch-adapter.test.ts`·`mobile-viewport.test.ts` 등에서는 `requestAnimationFrame` 목 콜백을 배열 큐(`rafQueue`)로 관리해 TypeScript `never` 좁히기 오류를 방지했습니다.
 
+### 3.6 GitHub Actions 클라우드 APK 빌드 (ARM64 Linux 등 로컬 SDK 미설치 환경 권장)
+로컬에 Android SDK/NDK(x86_64)가 없거나 ARM64 Linux 환경인 경우, `.github/workflows/android-apk.yml` (**HOP Android APK**) 워크플로를 GitHub Actions `ubuntu-24.04`에서 수동 실행(`workflow_dispatch`)해 APK를 빌드하고 Artifacts에서 내려받을 수 있습니다.
+
+1. **Release 서명용 GitHub Secrets (선택 — 실기기 정식 서명 유지 시 권장)**
+   저장소 `Settings → Secrets and variables → Actions`에 아래 4개 Secret을 등록합니다.
+   - `ANDROID_KEYSTORE_BASE64`: 기존 `hop-release.keystore`의 base64 인코딩 문자열 (예: `base64 -w 0 hop-release.keystore` 또는 PowerShell `[Convert]::ToBase64String([IO.File]::ReadAllBytes("hop-release.keystore"))`)
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS`
+   - `ANDROID_KEY_PASSWORD`
+2. **워크플로 실행 방법**
+   - GitHub 저장소 `Actions → HOP Android APK → Run workflow` 선택
+   - `build_mode`: `both` / `release` / `debug` 선택
+   - `run_checks`: `true` 권장 (`test:studio`, `build:studio`, `test:desktop`, `clippy:desktop` 선행 검증)
+   - `sign_release_with_temp_key`: 위 Secrets가 아직 없을 때 임시 서명 키로 설치 가능한 Release APK를 만들고 싶을 때만 `true` (기존 실기기 설치본 삭제 후 설치 필요)
+   - `create_release` + `release_tag`: 체크 시 GitHub Draft Release에 APK 및 `SHA256SUMS.txt` 자동 첨부
+3. **산출물 확인**: 실행 완료 후 Job Summary에서 서명 검증(`apksigner verify`) 결과를 확인하고 `hop-android-apk-<build_mode>` Artifact를 다운로드합니다.
+
 ---
 
 ## 4. 작업 시작 시 체크리스트 (다른 PC / 다른 AI 전환 시)
@@ -183,6 +200,20 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 ## 6. 세션 인수인계 기록 (Handover Log)
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
+
+### [2026-11-30] GitHub Actions Android APK 자동 빌드 워크플로 추가 및 Linux CI 호환 보강
+- **기준 커밋**: `cb0e3f0` 이후 (이번 커밋으로 `origin/main` 반영)
+- **작업 환경**: Debian 13 (trixie) `aarch64` Linux (ARM64) / Antigravity
+- **완료된 작업**:
+  1. `.github/workflows/android-apk.yml` (**HOP Android APK**) 신규 추가: `ubuntu-24.04`에서 Node 24·Corepack(`pnpm`)·Rust `1.93.1`(`aarch64-linux-android` + `clippy`)·JDK 17·Android SDK API 36·NDK 27 환경으로 Release/Debug APK 빌드, `apksigner verify` 검증, `SHA256SUMS.txt` 생성, Artifact 업로드 및 선택적 Draft Release 첨부 지원
+  2. `scripts/build-android-apk.mjs` Linux CI 호환 보강: 비-Windows 환경에서 `gradlew` 실행 권한(`0755`) 부여, `app/tauri.properties` 미존재 시에만 `package.json` 버전 기준 자동 생성(기존 작업 PC 파일 무변경), 미서명 Release APK(`app-arm64-release-unsigned.apk`) 안전 수집
+  3. `docs/HANDOFF.md` 3.6장에 GitHub Actions APK 빌드 및 Secrets 등록 절차 추가
+- **검증 및 APK 상태**:
+  - `.github/workflows/android-apk.yml` YAML 구문 파싱 검증 통과, `third_party/rhwp` 서브모듈 무변경
+  - 로컬 ARM64 Linux에는 Node/Rust/Android SDK 미설치로 GitHub Actions(`run_checks: true`)에서 전체 테스트 및 APK 빌드 실행 예정
+- **미해결 이슈 / 다음 작업 예정**:
+  - GitHub Actions `HOP Android APK` 워크플로 실행 후 산출 APK 및 검증 로그 확인
+  - 필요 시 기존 Windows PC의 `hop-release.keystore`를 GitHub Secrets(`ANDROID_KEYSTORE_*`)에 등록해 정식 서명 Release APK 자동 생성
 
 ### [2026-11-27] Android 모바일·태블릿 포팅, 터치/성능 최적화, APK 검증 및 초기 Push 완료
 - **기준 커밋**: `212d0ae` (`origin/main` — `https://github.com/princebyun/HopAppProject.git`)
