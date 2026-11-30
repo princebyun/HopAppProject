@@ -188,6 +188,37 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
 
+### [2026-12-01] (Windows 작업 PC) 전체 소스 분석 및 브라우저 E2E 자체 테스트 — 입력 불가·데이터 손실 버그 확인 (코드 수정 없음)
+- **기준 커밋**: `1189733` 이후 이 기록이 포함된 커밋 (문서만 변경, 앱 코드 무변경)
+- **작업 환경**: Windows 11 Pro 작업 PC / Claude Code — headless Chrome + `puppeteer-core@25.16.0`(저장소 밖 임시 폴더 설치)로 `pnpm --filter @golbin/hop-studio-host dev`(127.0.0.1:7700)에 접속해 실제 마우스·키보드·IME(CDP `Input.imeSetComposition`)·터치 입력 재현
+- **운영 방침 변경**:
+  - 실기기 점검은 진행하지 않음 → 소스 분석 + 자동 테스트(Vitest, cargo test, 브라우저 E2E)로 검증
+  - 기기에는 항상 기존 앱 삭제 후 설치하므로 Windows/Linux 빌드 간 서명 키 불일치는 문제 없음 (서명 통일 작업 불필요)
+  - 위 두 항목에 따라 아래 2026-11-30 기록들의 "실기기 점검"·"서명 키 통일" 예정 항목은 더 이상 진행하지 않음
+  - GitHub Actions는 저장소 설정에서 비활성화 완료(Actions 탭 404 확인), push 시 실행 여부 확인
+- **E2E 결과 요약**: 42개 시나리오 중 30개 통과. Enter/Delete/Backspace/Undo/전체 선택/복사·잘라내기·붙여넣기/Shift+클릭은 정상, 아래 문제는 재현 확인
+- **확인된 문제 (우선순위순)**:
+  1. **[높음·재현] 한글 조합 중 마우스/터치로 선택·클릭하면 입력이 원래 조합 위치로 들어감** — upstream `input-handler-mouse.ts:810`의 `preventDefault()`로 조합이 확정되지 않음. 조합 중 드래그 후 한글을 이어 입력하면 선택 영역부터 원래 조합 위치까지 **삭제(데이터 손실)**. Android 터치 길게 눌러 드래그도 동일. → HOP에서 capture 단계 `pointerdown`/`mousedown` 시 조합 중이면 textarea `blur()`→`focus()`로 확정하는 방식으로 해결 확인(E2E 4종 통과, 저장소 미반영)
+  2. **[높음·재현] 클릭 후 키보드 입력이 조용히 사라짐(포커스 유실)** — 상태 표시줄 확대/축소/폭·쪽 맞춤 버튼, 상태 메시지, 가로 눈금자, 서식 도구 모음 빈 영역(upstream `main.ts:895-903`의 #780 mousedown 가드가 HOP `main.ts`에 누락), 우클릭 메뉴 "잘라내기"(HOP `command/commands/edit.ts` 오버라이드가 포커스 복원 누락). 포커스 유실 상태에서는 `main.ts:352` 때문에 Ctrl+Z 등 단축키도 무반응
+  3. **[높음·재현] 스타일 사용자 지정 선택 상자** — 선택 후 포커스가 트리거 버튼에 남아 입력 유실, 이후 ↓ 키가 문단 스타일을 변경(`ui/custom-select.ts:74`)
+  4. **[높음·코드 확인] 저장 진행 중 입력한 편집이 저장됨으로 처리되어 종료 시 유실** — `tauri-bridge.ts:389`(이미 dirty면 무시), `state.rs:217-221`(revision 미증가), `state.rs:290/677` + `tauri-bridge.ts:727/741`(저장 완료 시 dirty=false 덮어씀)
+  5. **[높음·코드 확인] Android 시스템 글꼴 크기 등 변경 시 Activity 재생성 → 앱 재시작으로 편집 내용 유실** — `AndroidManifest.xml:16` `configChanges`에 `fontScale|fontWeightAdjustment|layoutDirection|colorMode|navigation|touchscreen|mcc|mnc` 누락 (기기 미검증)
+  6. **[높음·코드 확인] 데스크톱 PDF 내보내기·저장 커밋·외부 변경 검사·글꼴 읽기가 동기 `#[tauri::command] fn`이라 UI 스레드 정지** (`commands.rs`; 35쪽 PDF 약 47초 측정) → `async` + `spawn_blocking` 전환 필요
+  7. [중간·코드 확인] Android SAF 저장이 `"wt"`로 원본을 먼저 비움(`AndroidDocumentSupport.kt:187-202`) — 실패 시 원본 손상
+  8. [중간·코드 확인] `edit.ts` 잘라내기/복사가 중첩 표(`cellPath`) 미지원, 복사 실패(`ok:false`)를 무시하고 잘라내기 시 삭제 진행
+  9. [중간·재현] 터치 지원 기기(`navigator.maxTouchPoints > 0`인 데스크톱 포함)에서 표 경계 판정 허용치 10으로 확대(`mobile-touch-hit.ts:106-114`) → 행 높이 절반 이상 영역 클릭 시 커서가 셀로 들어가지 않고 크기 조절 시작(크기는 변하지 않음)
+  10. [중간·코드 확인] 가상 키보드 열림 시 커서 스크롤이 실제로는 동작하지 않음 — `main.ts:283`이 `updateCaret(true)`(skipScroll) 호출
+  11. [중간·코드 확인] Android 전용 CSS/뷰포트 코드의 데스크톱 적용 — `android.css:91`(`.md-sub.open` 고정), `android.css:101-115`(대화상자 overflow), `installMobileViewportSupport` 무조건 설치(창 폭 1024px 이하 자동 배율 변경)
+  12. [중간·코드 확인] macOS/Linux 저장 시 임시 파일 권한(0600)으로 원본 권한이 바뀜(`state.rs` atomic write)
+  13. [낮음] 더블클릭 단어 선택 미지원(upstream 기능 부재), Windows Ctrl+휠 확대 고정 단계·`stopPropagation`(`main.ts:436-453`), 최근 문서 경로에 `\\?\` 접두어, 최근 문서 대화상자 Cancel에서 Enter 시 문서 열림, 저장 중 Ctrl+S 재입력 시 "저장 실패" 경고, 진행 상태 메시지 잔존 등
+- **리팩토링 후보**: `main.ts` 710줄(`initialize` 218줄 — 툴바·상태 표시줄·문서 수명주기를 `host/`로 분리), `tauri-bridge.ts` 775줄, `toolbar.ts` 699줄, `state.rs` 1153줄·`commands.rs` 666줄, Kotlin 2개 파일 300줄 초과, 호출되지 않는 네이티브 편집 API(`query_document`/`mutate_document`/`render_page_svg`/`export_pdf`, 약 230줄), 240줄 클로저인 터치 어댑터의 상태 기계화
+- **검증 및 APK 상태**: 저장소·`third_party/rhwp` 무변경, APK 재빌드 없음
+- **다음 작업 예정**:
+  1. 입력 관련 묶음 수정(1~3번: 조합 확정 + 포커스 유실 + 선택 상자) → E2E 시나리오를 저장소 테스트로 편입해 회귀 방지
+  2. 데이터 손실 묶음 수정(4·5·7번)
+  3. PDF 내보내기 비동기화(6번), 터치·CSS 범위 정리(9~11번), 리팩토링
+  - 비자명한 변경이므로 착수 전 `AGENTS.md` 규칙에 따라 Problem 1-Pager 작성
+
 ### [2026-11-30] (ARM64 Linux) 로컬 빌드 폴더(`/home/droid/hop-build`) 정리 및 Release 전용·캐시 자동 정리 정책 수립
 - **기준 커밋**: `1494b83` 기반 → 이번 세션 변경 사항(`GEMINI.md`, `docs/HANDOFF.md`) 커밋으로 `origin/main` 반영
 - **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
