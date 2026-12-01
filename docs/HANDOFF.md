@@ -134,7 +134,7 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 ### 3.5 주의할 기술 메모 (재작업·오류 방지)
 - `apps/desktop/src-tauri/gen/android/tauri.settings.gradle`은 `cargo`/Tauri가 로컬 `.cargo/registry` 경로로 자동 생성합니다. `.gitignore`로 제외되어 있으므로 수동 커밋하지 마세요.
 - 새 클론 환경에서는 `apps/desktop/src-tauri/gen/android/app/src/main/java/com/planbyun/hop/generated` 디렉터리가 비어 있어 `tauri` `build.rs`의 `canonicalize`가 실패할 수 있으므로, `scripts/build-android-apk.mjs`가 빌드 전 해당 디렉터리를 자동 생성합니다.
-- Android 공유 스토리지(`/mnt/shared`) 마운트 환경에서 `third_party/rhwp`(약 81,700개 파일)를 직접 체크아웃하면 호스트 파일시스템 열기 제한(`Too many open files`)에 걸릴 수 있습니다. ARM64 Linux VM에서 로컬 빌드할 때는 네이티브 ext4 경로(예: `/home/droid/hop-build`)에서 **Debug 빌드를 생략하고 Release APK만 빌드**한 뒤 최종 APK를 `dist-apk/`로 복사하고, 디스크 용량 절약을 위해 `apps/desktop/src-tauri/target/`과 `apps/desktop/src-tauri/gen/android/app/build/` 캐시를 즉시 정리합니다(`GEMINI.md` 기본 정책 참고).
+- Android 공유 스토리지(`/mnt/shared`) 마운트 환경에서 `third_party/rhwp`(약 81,700개 파일)를 직접 체크아웃하면 호스트 파일시스템 열기 제한(`Too many open files`)에 걸릴 수 있습니다. ARM64 Linux VM에서 로컬 빌드할 때는 네이티브 ext4 경로(`/home/droid/hop-build`)에 `third_party/rhwp`를 **partial clone + sparse-checkout**으로 초경량 배치(약 `570MB` 유지)하고, **Debug 빌드를 생략하고 Release APK만 빌드**한 뒤 최종 APK를 `dist-apk/`로 복사하고 빌드 산출물(`target/`, `app/build/`, `jniLibs/`, `studio-host/dist/`, `dist-apk/`)을 즉시 정리합니다(`GEMINI.md` 기본 정책 참고).
 - `apps/studio-host/src/command/commands/file.ts`의 `hopOnlyCommands`에서 `file:export-pdf` 항목은 `tests/rhwp-baseline.test.mjs` 정규식 검사를 위해 배열의 마지막 위치에 유지해야 합니다.
 - Windows 환경(`core.autocrlf=true`, 경로 구분자 `\`)에서는 `node --test tests/rhwp-baseline.test.mjs`와 `tests/rhwp-boundary.test.mjs` 일부가 CRLF/백슬래시 차이로 실패할 수 있습니다. `tests/hop-version.test.mjs`, `test:studio`, `test:desktop`, `clippy:desktop` 결과와 분리해 판단하세요.
 - `pnpm run build:studio`의 `apps/studio-host/src/core/mobile-touch-adapter.test.ts`·`mobile-viewport.test.ts` 등에서는 `requestAnimationFrame` 목 콜백을 배열 큐(`rafQueue`)로 관리해 TypeScript `never` 좁히기 오류를 방지했습니다.
@@ -189,6 +189,30 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 ## 6. 세션 인수인계 기록 (Handover Log)
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
+
+### [2026-12-01] (ARM64 Linux) 초경량 sparse `hop-build` 전환(`18GB → 571MB`), Release APK 재빌드 검증 및 빌드 정책 최신화
+- **기준 커밋**: `d5c990f` 기반 → 이번 세션 변경 사항(`GEMINI.md`, `docs/HANDOFF.md`) 커밋으로 `origin/main` 반영
+- **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
+- **작업 환경**: Debian 13 (trixie) `aarch64` Linux (Android 16 AVF VM) / Antigravity — Node `v24.22.3`, `pnpm@10.33.0`, Rust `1.93.1` (`aarch64-linux-android`), JDK 17, Android SDK API 36
+- **완료된 작업**:
+  1. `/home/droid/hop-build`(`18GB`) 용량 원인 분석: `third_party/rhwp`의 미사용 대용량 데이터(`mydocs` `6.0G`, `pdf` `1.7G`, `samples`/`tools`/`tests` `1.5G`)와 `.git` 전체 히스토리(`7.9G`)가 약 `17.2GB`를 차지함을 확인하고 기존 `hop-build`와 미사용 `google-chrome-stable_current_arm64.deb`(`136MB`) 삭제
+  2. `/home/droid/hop-build`를 `--depth 1` + `third_party/rhwp` **partial clone + sparse-checkout**(`--depth 1 --filter=blob:none --no-checkout`) 구조로 재구성(대용량 문서/테스트 제외, PDF 내장 폰트 `ttfs/opensource` 포함)
+  3. 초경량 `hop-build`에서 `pnpm run test:studio` 및 `pnpm run build:android:release` 전체 실행·검증(기존 18GB 전체 클론 빌드와 1바이트 오차 없는 `54,979,011` bytes `52.43 MB`, `apksigner verify` v2 통과, `libhop_desktop.so`·`NotoSansKR-Regular.ttf`·`classes.dex`·`AndroidManifest.xml` 포함 확인) 후 `dist-apk/` 복사·재검증
+  4. 빌드 후 산출물(`target/`, `app/build/`, `jniLibs/`, `studio-host/dist/`, `hop-build/dist-apk/`) 즉시 정리 → `/home/droid/hop-build` 최종 **`571 MB`** 유지(`18GB` 대비 약 `17.5GB` 절감), `/home/droid` 남은 용량 `35G` → **`52G`**(`18%`, +17GB 확보)
+  5. `GEMINI.md` 및 `docs/HANDOFF.md` 3.5장에 초경량 sparse 구조 유지 및 확장 캐시 정리 정책 반영
+- **검증 및 APK 상태**:
+  - 앱 소스 코드 및 `third_party/rhwp` 무변경 (로컬 빌드 환경 최적화 및 문서/정책 파일만 변경)
+  - `pnpm run test:studio`: **27개 파일, 205개 테스트 통과**
+  - Android Release APK: `dist-apk/HOP-0.5.4-android-arm64-release.apk` (`52.43 MB`, `54,979,011` bytes, SHA-256 `cfca2a7787051484962ca9c8274479096b8aff95b7f346a6638afe513311d997`, `apksigner verify` v2 서명 통과)
+  - 보안 점검: `git status --short`에 키스토어·비밀번호·APK·`.so`·`tauri.settings.gradle` 미포함 확인
+- **남은 이슈**:
+  - ARM64 Linux VM에는 데스크톱 GTK/WebKitGTK 개발 라이브러리가 없어 데스크톱 호스트 `pnpm run test:desktop`·`pnpm run clippy:desktop` 교차 확인은 Windows/macOS PC에서 필요(`state.rs` 신규 단위 테스트 3건 포함)
+  - 낮음 우선순위 항목(13번): 더블클릭 단어 선택(upstream 기능 부재), Windows Ctrl+휠 고정 단계/`stopPropagation`, 최근 문서 `\\?\` 접두어, 최근 문서 대화상자 Cancel Enter 처리, 저장 중 Ctrl+S 재입력 경고, 진행 상태 메시지 잔존 등
+  - 리팩토링 후보: `main.ts`·`tauri-bridge.ts`·`toolbar.ts`·`state.rs`·`commands.rs`·Kotlin 대형 파일 분리, 미사용 네이티브 편집 API 정리, 터치 어댑터 상태 기계화
+- **다음 할 일**:
+  1. Windows 작업 PC에서 최신 코드 pull 후 `pnpm run test:desktop` 및 `pnpm run clippy:desktop` 교차 확인
+  2. 필요 시 낮음 우선순위(13번) UX 개선 및 대형 파일 리팩토링 진행
+  3. 추후 버전 업그레이드/배포 시 `package.json`·`tauri.conf.json`·`Cargo.toml` 버전 동기화 및 초경량 `/home/droid/hop-build`에서 Release APK 재빌드(`GEMINI.md` 정책 적용)
 
 ### [2026-12-01] (ARM64 Linux) 높음·중간 버그 12건(묶음 1~3 + 추가 8·12번) 일괄 수정, E2E 편입 및 Release APK 재빌드
 - **기준 커밋**: `6eed21d` 기반 → 이번 세션 변경 사항 커밋으로 `origin/main` 반영
