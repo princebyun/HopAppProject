@@ -191,6 +191,30 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
 
+### [2026-12-01] (Windows 작업 PC) 레퍼런스 HOP 대비 Android 기능 최종 점검 및 iOS 포팅 보류 결정 기록
+- **기준 커밋**: `2a841e8` 기반 → 이번 문서 갱신(`docs/HANDOFF.md`) 커밋으로 `origin/main` 반영 (앱 소스·APK 무변경)
+- **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
+- **작업 환경**: Windows 작업 PC (PowerShell 5.1) / Antigravity
+- **완료된 작업**:
+  1. **레퍼런스 HOP(`golbin/hop`) 대비 Android 기능 구현 최종 점검**:
+     - 문서 열기/편집/저장(SAF 비절단 `"rw"`·롤백)/검색 가능 PDF 내보내기/인쇄/편집·서식·표·개체 핵심 기능 전체가 Android에서 동작하도록 구현 완료됨을 확인
+     - Android 환경에 맞춰 데스크톱 전용 항목(`file:new-window`, `.home-drop-hint`, 단축키 표기, `UpdateNotice`, 스마트폰 좁은 화면 눈금자, IME 열림 시 스마트폰 상태바)만 선택 숨김 처리하고, 모바일 터치·물방울 핸들·퀵바·핀치 줌·IME 인셋/커서 스크롤·뒤로가기 보호를 최적화 적용 완료
+  2. **iOS 앱 빌드 가능성 검토 및 보류 결정**:
+     - `Cargo.toml`·`lib.rs`·`updates.rs`·`commands.rs`의 `target_os = "ios"` 기본 가드와 모바일 UI/터치 로직은 재사용 가능하나, Windows 로컬에서는 Xcode/iOS SDK 부재로 `.ipa` 직접 빌드가 불가하고 `gen/apple` 초기화·`'ios'` 플랫폼 분기(`desktop_platform`, `platform.ts`, `android.css`)·Swift 문서/공유/인쇄 플러그인 및 Apple 서명이 추가로 필요함을 확인
+     - 이에 따라 **iOS 앱 포팅·빌드는 추후 macOS(Xcode) 환경이 갖춰졌을 때 착수하는 것으로 보류**하고, 당분간 Android 앱에 집중하기로 결정
+- **검증 및 APK 상태**:
+  - 앱 소스 및 `third_party/rhwp` 무변경 (직전 커밋 `2a841e8` 기준 전체 검증 통과 상태 유지: `test:studio` 29개 파일 216개, `android-safety`+`hop-version` 6/6, `build:studio`, `test:e2e` 7/7, `test:desktop` 단위 70+통합 24, `clippy:desktop` 경고 0건)
+  - 최신 Android Release APK: `dist-apk/HOP-0.5.4-android-arm64-release.apk` (`52.41 MB`, `54,960,531` bytes, SHA-256 `e0831438c97048d8e0d2cd8fb7b23c424fb95817c4bc58a2a03be7a14fee07e3`, `apksigner verify` v2 서명 통과)
+- **남은 이슈**:
+  - upstream(`third_party/rhwp`) 자체 제약: 더블클릭/더블탭 단어 선택 미지원, HWPX·암호 문서 원본 덮어쓰기 미지원(`다른 이름으로 저장`으로 `.hwp` 저장)
+  - `state.rs` Unix 전용 파일 권한 보존 테스트(`atomic_write_preserves_existing_unix_permissions`)는 Unix 환경에서만 실행됨
+  - iOS 네이티브 앱(`.ipa`)은 macOS(Xcode) 환경 부재로 보류 상태(`gen/apple` 미생성, iOS Swift 플러그인·`'ios'` 플랫폼 분기 미구현)
+- **다음 할 일**:
+  1. 최신 Release APK(`HOP-0.5.4-android-arm64-release.apk`) 실사용 중 발견되는 Android 기기 특유 불편 사항이나 버그가 있으면 우선 보완
+  2. 필요 시 모바일 터치·물방울 핸들·IME 시나리오 E2E 확장
+  3. 추후 버전 업그레이드/배포 시 `package.json`·`tauri.conf.json`·`Cargo.toml`·`app/tauri.properties` 버전 동기화 및 Release APK 재빌드(ARM64 Linux에서는 `GEMINI.md` 초경량 정책 적용)
+  4. 추후 macOS(Xcode) 환경 확보 시 `tauri ios init` + `'ios'` 플랫폼 분기 + Swift 문서/PDF/인쇄 플러그인으로 iOS 포팅 착수
+
 ### [2026-12-01] (Windows 작업 PC) Android 터치·생명주기·CSS 5건 수정, `toolbar.ts`·`commands.rs`·`android_commands.rs` 리팩토링 및 Release APK 재빌드
 - **기준 커밋**: `8f38115` 기반 → 이번 세션 변경 사항 커밋으로 `origin/main` 반영
 - **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
