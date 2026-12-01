@@ -14,12 +14,14 @@
    - Release 서명 키는 `/home/droid/.hop-signing/`의 `hop-release.keystore` 및 `keystore.properties`를 빌드 경로의 `apps/desktop/src-tauri/gen/android/`에 복사해 사용한다. (키스토어/비밀번호 내용은 절대 출력하거나 Git에 커밋하지 않는다.)
 3. **검증 및 산출물 복사**
    - 빌드 완료 후 `apksigner verify`로 v2 서명을 검증하고, 최종 Release APK를 `/mnt/shared/projects/HopAppProject/dist-apk/`로 복사한다.
-4. **빌드 완료 후 빌드 산출물·캐시 즉시 정리**
-   - APK 복사 및 서명 검증이 끝나면 디스크 용량 절약을 위해 `/home/droid/hop-build` 내부의 아래 빌드 산출물을 즉시 삭제한다:
-     - `apps/desktop/src-tauri/target/`
-     - `apps/desktop/src-tauri/gen/android/app/build/`
-     - `apps/desktop/src-tauri/gen/android/app/src/main/jniLibs/`
-     - `apps/studio-host/dist/`
-     - `dist-apk/`
+4. **빌드 완료 후 빌드 산출물·캐시·Gradle 데몬 즉시 정리**
+   - APK 복사 및 서명 검증이 끝나면 디스크·메모리 절약을 위해 아래 정리를 즉시 수행한다:
+     - `/home/droid/hop-build/apps/desktop/src-tauri/gen/android/gradlew --stop`으로 상주 중인 Gradle 데몬 종료 (RAM 약 `1.5~2 GB` 즉시 반환)
+     - `/home/droid/hop-build` 내부의 아래 빌드 산출물 삭제:
+       - `apps/desktop/src-tauri/target/`
+       - `apps/desktop/src-tauri/gen/android/app/build/`
+       - `apps/desktop/src-tauri/gen/android/app/src/main/jniLibs/`
+       - `apps/studio-host/dist/`
+       - `dist-apk/`
    - 초경량 `third_party/rhwp`와 `node_modules`는 유지(약 `570MB` 수준)해 다음 로컬 빌드 시 재다운로드·재설치를 줄인다.
    - 정리 후 확보된 용량, `/home/droid/hop-build` 최종 크기, 남은 디스크 용량(`df -h /home/droid`)을 함께 보고한다.
