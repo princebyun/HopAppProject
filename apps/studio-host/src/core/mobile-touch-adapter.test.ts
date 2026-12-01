@@ -5,6 +5,7 @@ import {
   shouldStartImmediateTouchDrag,
   type TouchAdapterInputHandlerLike,
 } from './mobile-touch-adapter';
+import { createContainerScrollLock } from './mobile-ui-touch';
 
 describe('mobile-touch-adapter', () => {
   beforeEach(() => {
@@ -297,5 +298,75 @@ describe('mobile-touch-adapter', () => {
     });
     expect(updateTextSelectionDragPointer).toHaveBeenLastCalledWith({ clientX: 155, clientY: 44 });
     expect(updateTextSelectionDragFromPointer).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps container overflow restorable across overlapping scroll locks and clears handles on document events', () => {
+    const container = {
+      style: { overflow: 'auto' },
+      scrollWidth: 400,
+      clientWidth: 400,
+      querySelector: vi.fn(() => null),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => true),
+    } as unknown as HTMLElement;
+
+    const lockA = createContainerScrollLock(container);
+    const lockB = createContainerScrollLock(container);
+    lockA.lock();
+    lockB.lock();
+    expect(container.style.overflow).toBe('hidden');
+    lockA.unlock();
+    expect(container.style.overflow).toBe('hidden');
+    lockB.unlock();
+    expect(container.style.overflow).toBe('auto');
+
+    const busListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const eventBus = {
+      on: vi.fn((name: string, fn: (...args: unknown[]) => void) => {
+        const set = busListeners.get(name) ?? new Set();
+        set.add(fn);
+        busListeners.set(name, set);
+      }),
+      off: vi.fn((name: string, fn: (...args: unknown[]) => void) => {
+        busListeners.get(name)?.delete(fn);
+      }),
+    };
+    const fakeEl = () => ({
+      className: '',
+      hidden: false,
+      style: {},
+      parentElement: null,
+      appendChild: vi.fn(),
+      addEventListener: vi.fn(),
+      remove: vi.fn(),
+    });
+    const createdHandles: Array<{ hidden: boolean; remove: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal('document', {
+      createElement: vi.fn(() => {
+        const el = fakeEl();
+        if (createdHandles.length < 2) createdHandles.push(el);
+        return el;
+      }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => true),
+    });
+
+    const dispose = installMobileTouchAdapter({
+      container,
+      getInputHandler: () => null,
+      eventBus,
+    });
+    expect(busListeners.get('document-swapped')?.size).toBe(1);
+    expect(busListeners.get('document-changed')?.size).toBe(1);
+    expect(busListeners.get('document-mutated')?.size).toBe(1);
+
+    createdHandles[0]!.hidden = false;
+    busListeners.get('document-swapped')?.forEach((fn) => fn());
+    expect(createdHandles[0]!.hidden).toBe(true);
+
+    dispose();
+    expect(busListeners.get('document-swapped')?.size).toBe(0);
   });
 });

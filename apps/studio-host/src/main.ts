@@ -145,6 +145,7 @@ function wireTouchAndMobileSupport(
   let lastPointerType = isMobileTouchUi ? 'touch' : 'mouse';
 
   if (isMobileTouchUi) {
+    document.documentElement.dataset.mobileTouch = 'true';
     document.addEventListener(
       'pointerdown',
       (event) => {
@@ -189,6 +190,7 @@ function wireTouchAndMobileSupport(
     installMobileTouchAdapter({
       container,
       getInputHandler: () => inputHandler as unknown as TouchAdapterInputHandlerLike | null,
+      eventBus,
       isDragSelectModeEnabled: () => mobileTouchToolbar?.isDragSelectMode() ?? false,
     });
   }

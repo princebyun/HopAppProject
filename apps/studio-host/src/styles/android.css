@@ -37,41 +37,15 @@ html[data-platform="android"] .home-drop-hint {
 
 /* Horizontal touch scrolling on #icon-toolbar (keep #style-bar overflow: visible
    so color palette / charfx / alignment dropdowns are never clipped). */
-html[data-platform="android"] #icon-toolbar {
+html[data-mobile-touch="true"] #icon-toolbar {
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 
-html[data-platform="android"] #icon-toolbar::-webkit-scrollbar {
+html[data-mobile-touch="true"] #icon-toolbar::-webkit-scrollbar {
   display: none;
-}
-
-@media (pointer: coarse) {
-  #icon-toolbar {
-    overflow-x: auto;
-    overflow-y: hidden;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-
-  #icon-toolbar::-webkit-scrollbar {
-    display: none;
-  }
-
-  .tb-split-arrow {
-    min-width: 24px;
-    padding: 0 4px;
-  }
-
-  .md-item,
-  .md-sub,
-  .tb-split-item {
-    min-height: 36px;
-    padding-top: 8px;
-    padding-bottom: 8px;
-  }
 }
 
 @media (max-width: 1023px) {
@@ -87,8 +61,8 @@ html[data-platform="android"] #icon-toolbar::-webkit-scrollbar {
   }
 }
 
-/* Touch submenu (.md-sub.open) support across Android & coarse-pointer devices */
-html[data-platform="android"] .md-sub.open:not(.disabled)>.md-sub-panel {
+/* Touch submenu & responsive modal containers (scoped to Android / coarse-pointer touch UI) */
+html[data-mobile-touch="true"] .md-sub.open:not(.disabled)>.md-sub-panel {
   display: block !important;
 }
 
@@ -97,8 +71,7 @@ html[data-platform="android"] .md-sub.open:not(.disabled)>.md-sub-panel {
   box-sizing: border-box;
 }
 
-/* Responsive modal dialog container for Android & coarse-pointer phones/tablets */
-html[data-platform="android"] .modal-overlay .dialog-wrap {
+html[data-mobile-touch="true"] .modal-overlay .dialog-wrap {
   max-width: calc(100vw - 16px) !important;
   max-height: calc(100dvh - var(--android-inset-top, 0px) - var(--android-inset-bottom, 0px) - 24px) !important;
   display: flex;
@@ -106,7 +79,7 @@ html[data-platform="android"] .modal-overlay .dialog-wrap {
   overflow: hidden;
 }
 
-html[data-platform="android"] .modal-overlay .dialog-wrap>.dialog-body {
+html[data-mobile-touch="true"] .modal-overlay .dialog-wrap>.dialog-body {
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
@@ -114,46 +87,14 @@ html[data-platform="android"] .modal-overlay .dialog-wrap>.dialog-body {
   min-height: 0;
 }
 
-html[data-platform="android"] .modal-overlay .dialog-tabs {
+html[data-mobile-touch="true"] .modal-overlay .dialog-tabs {
   overflow-x: auto;
   scrollbar-width: none;
   flex-shrink: 0;
 }
 
-html[data-platform="android"] .modal-overlay .dialog-tabs::-webkit-scrollbar {
+html[data-mobile-touch="true"] .modal-overlay .dialog-tabs::-webkit-scrollbar {
   display: none;
-}
-
-@media (pointer: coarse) {
-  .md-sub.open:not(.disabled)>.md-sub-panel {
-    display: block !important;
-  }
-
-  .modal-overlay .dialog-wrap {
-    max-width: calc(100vw - 16px) !important;
-    max-height: calc(100dvh - var(--android-inset-top, 0px) - var(--android-inset-bottom, 0px) - 24px) !important;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .modal-overlay .dialog-wrap>.dialog-body {
-    overflow-y: auto;
-    overflow-x: hidden;
-    -webkit-overflow-scrolling: touch;
-    flex: 1 1 auto;
-    min-height: 0;
-  }
-
-  .modal-overlay .dialog-tabs {
-    overflow-x: auto;
-    scrollbar-width: none;
-    flex-shrink: 0;
-  }
-
-  .modal-overlay .dialog-tabs::-webkit-scrollbar {
-    display: none;
-  }
 }
 
 /* Narrow phones (iPhone, Galaxy S25 Ultra, S26 Ultra portrait <= 767px) */
@@ -229,41 +170,39 @@ html[data-platform="android"] .modal-overlay .dialog-tabs::-webkit-scrollbar {
   }
 }
 
-/* Galaxy Tab S11 (768px ~ 1480px): keep rulers & flyout submenus, clamp right menus on Android/touch */
+/* Galaxy Tab S11 (768px ~ 1480px): keep rulers & flyout submenus, clamp right menus on touch UI */
 @media (min-width: 768px) and (max-width: 1480px) {
-  html[data-platform="android"] .menu-item[data-menu="table"]>.menu-dropdown,
-  html[data-platform="android"] .menu-item[data-menu="tool"]>.menu-dropdown {
+
+  html[data-mobile-touch="true"] .menu-item[data-menu="table"]>.menu-dropdown,
+  html[data-mobile-touch="true"] .menu-item[data-menu="tool"]>.menu-dropdown {
     left: auto;
     right: 0;
   }
 
-  html[data-platform="android"] .menu-dropdown {
+  html[data-mobile-touch="true"] .menu-dropdown {
     max-height: calc(100dvh - var(--android-inset-top, 0px) - var(--android-inset-bottom, 0px) - 48px);
     overflow-y: auto;
   }
 }
 
-@media (min-width: 768px) and (max-width: 1480px) and (pointer: coarse) {
-  .menu-item[data-menu="table"]>.menu-dropdown,
-  .menu-item[data-menu="tool"]>.menu-dropdown {
-    left: auto;
-    right: 0;
-  }
-
-  .menu-dropdown {
-    max-height: calc(100dvh - var(--android-inset-top, 0px) - var(--android-inset-bottom, 0px) - 48px);
-    overflow-y: auto;
-  }
+/* Hide keyboard shortcut hints & enlarge touch targets on coarse-pointer / Android touch devices */
+html[data-mobile-touch="true"] .md-shortcut,
+html[data-mobile-touch="true"] .tb-split-shortcut {
+  display: none;
 }
 
-/* Hide keyboard shortcut hints & enlarge dialog controls on touch devices */
 @media (pointer: coarse) {
+  .tb-split-arrow {
+    min-width: 24px;
+    padding: 0 4px;
+  }
 
-  html[data-platform="android"] .md-shortcut,
-  html[data-platform="android"] .tb-split-shortcut,
-  .md-shortcut,
-  .tb-split-shortcut {
-    display: none;
+  .md-item,
+  .md-sub,
+  .tb-split-item {
+    min-height: 36px;
+    padding-top: 8px;
+    padding-bottom: 8px;
   }
 
   .tb-btn,

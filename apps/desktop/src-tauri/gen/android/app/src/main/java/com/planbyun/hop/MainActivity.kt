@@ -7,6 +7,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 
 class MainActivity : TauriActivity() {
@@ -66,9 +67,21 @@ class MainActivity : TauriActivity() {
         super.onNewIntent(intent)
     }
 
+    override fun onDestroy() {
+        val current = activeWebView
+        if (current == null || current.context === this) {
+            activeWebViewRef = null
+        }
+        lastInsetsKey = null
+        super.onDestroy()
+    }
+
     companion object {
         @Volatile
-        var activeWebView: WebView? = null
+        private var activeWebViewRef: WeakReference<WebView>? = null
+
+        val activeWebView: WebView?
+            get() = activeWebViewRef?.get()
 
         @Volatile
         private var latestInsetsScript: String? = null
@@ -77,7 +90,7 @@ class MainActivity : TauriActivity() {
         private var lastInsetsKey: String? = null
 
         fun attachWebView(webView: WebView) {
-            activeWebView = webView
+            activeWebViewRef = WeakReference(webView)
             val script = latestInsetsScript ?: return
             webView.post {
                 webView.evaluateJavascript(script, null)

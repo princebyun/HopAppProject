@@ -1,14 +1,21 @@
 import type { CharProperties, EventBus, FontSet, ParaProperties, WasmBridge } from '@/upstream/core';
-import { userSettings } from '@/upstream/core';
 import type { CommandDispatcher } from '@/upstream/commands';
 import { loadWebFonts } from '@/core/font-loader';
-import { getLocalFonts } from '@/core/local-fonts';
 import { sanitizeAuthoringFontFamily } from '@/core/font-authoring-policy';
-import { getCustomSelectRoot, syncCustomSelect } from './custom-select';
+import { syncCustomSelect } from './custom-select';
 import { setupColorPicker } from './color-picker';
+import { setupBulletPopup } from './toolbar-bullet-popup';
+import {
+  findFontSetByValue,
+  initBaseFontOptions,
+  populateFontSetOptions,
+  populateLocalFontOptions,
+  resolveDisplayFontFamily,
+  resolveFontNameByLang,
+  setFontNameSelectValue,
+} from './toolbar-font-options';
+import { ensureLineSpacingOption, setupLineSpacingControls } from './toolbar-line-spacing';
 import { closeToolbarPopup } from './toolbar-popup';
-import { requestEditorFocusRestore } from '../host/editor-focus-guard';
-import { t } from '../hop-i18n';
 
 /** 서식 도구 모음 (style-bar) 컨트롤러 */
 export class Toolbar {
@@ -29,7 +36,6 @@ export class Toolbar {
   private btnSizeDown: HTMLButtonElement;
   private charfxDropdown: HTMLElement;
   private charfxBtn: HTMLButtonElement;
-  private charfxIcon: HTMLElement;
   private charfxMenu: HTMLElement;
   private lsSelect: HTMLSelectElement;
   private btnLsUp: HTMLButtonElement;
@@ -38,8 +44,6 @@ export class Toolbar {
   private fontApplyRequestId = 0;
   private documentVersion = 0;
   private alignButtons: Array<{ button: HTMLButtonElement; alignment: string }> = [];
-
-  private enabled = false;
   private styleDropdownInitialized = false;
   /** 마지막으로 받은 fontFamilies (언어별 7개 배열) */
   private lastFontFamilies?: string[];
@@ -66,7 +70,6 @@ export class Toolbar {
     this.btnSizeDown = container.querySelector('#btn-size-down')!;
     this.charfxDropdown = container.querySelector('#charfx-dropdown')!;
     this.charfxBtn = container.querySelector('#btn-charfx')!;
-    this.charfxIcon = container.querySelector('#charfx-icon')!;
     this.charfxMenu = container.querySelector('#charfx-menu')!;
     this.lsSelect = container.querySelector('#linespacing-select')!;
     this.btnLsUp = container.querySelector('#btn-ls-up')!;
@@ -75,33 +78,23 @@ export class Toolbar {
 
     this.setupFormatButtons();
     this.setupCharfxDropdown();
-    this.setupLineSpacingDropdown();
+    setupLineSpacingControls(this.lsSelect, this.btnLsUp, this.btnLsDown, this.dispatcher);
     this.setupFontControls();
     this.setupColorPicker();
     this.highlightPicker = this.setupHighlightPicker();
     this.setupAlignButtons();
-    this.setupBulletPopup();
+    setupBulletPopup(this.dispatcher);
     this.setupStyleDropdown();
 
     eventBus.on('document-swapped', () => {
       this.setEnabled(false);
       this.beginFontApplyRequest();
     });
-
-    eventBus.on('cursor-format-changed', (props) => {
-      this.updateState(props as CharProperties);
-    });
-
-    eventBus.on('cursor-para-changed', (props) => {
-      this.updateParaState(props as ParaProperties);
-    });
-
-    eventBus.on('cursor-style-changed', (info) => {
-      this.updateStyleState(info as { id: number; name: string });
-    });
+    eventBus.on('cursor-format-changed', (props) => this.updateState(props as CharProperties));
+    eventBus.on('cursor-para-changed', (props) => this.updateParaState(props as ParaProperties));
+    eventBus.on('cursor-style-changed', (info) => this.updateStyleState(info as { id: number; name: string }));
   }
 
-  /** B/I/U/S 토글 버튼 클릭 이벤트 → 커맨드 디스패치 */
   private setupFormatButtons(): void {
     const buttons: [HTMLButtonElement, string][] = [
       [this.btnBold, 'format:bold'],
@@ -120,29 +113,20 @@ export class Toolbar {
     }
   }
 
-  /** 글자 효과 드롭다운 설정 */
   private setupCharfxDropdown(): void {
-    // 버튼 클릭 → 드롭다운 열기/닫기
     this.charfxBtn.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
       this.charfxDropdown.classList.toggle('open');
     });
-
-    // 메뉴 항목 클릭 → 커맨드 디스패치 + 닫기
     this.charfxMenu.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
       const item = (e.target as HTMLElement).closest('.sb-dropdown-item') as HTMLElement | null;
       if (!item) return;
-      const fmt = item.dataset.format;
-      if (fmt) {
-        this.dispatcher.dispatch(`format:${fmt}`);
-      }
+      if (item.dataset.format) this.dispatcher.dispatch(`format:${item.dataset.format}`);
       this.charfxDropdown.classList.remove('open');
     });
-
-    // 외부 클릭 시 닫기
     document.addEventListener('mousedown', (e) => {
       if (!this.charfxDropdown.contains(e.target as Node)) {
         this.charfxDropdown.classList.remove('open');
@@ -150,128 +134,23 @@ export class Toolbar {
     });
   }
 
-  /** 줄 간격 셀렉트 + 증감 버튼 + 더블클릭 직접 입력 설정 */
-  private setupLineSpacingDropdown(): void {
-    // 셀렉트 변경 → 적용
-    this.lsSelect.addEventListener('change', () => {
-      const val = Number(this.lsSelect.value);
-      if (val > 0) this.dispatcher.dispatch('format:line-spacing', { value: val });
-    });
-
-    // 더블클릭 → 직접 입력 모드
-    this.lsSelect.addEventListener('dblclick', (e) => {
-      e.preventDefault();
-      const curVal = this.lsSelect.value;
-      const host = getCustomSelectRoot(this.lsSelect) ?? this.lsSelect;
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'sb-ls-select';
-      input.style.textAlign = 'center';
-      input.value = curVal;
-      host.style.display = 'none';
-      host.parentElement!.insertBefore(input, host);
-      input.focus();
-      input.select();
-
-      let finished = false;
-      const finish = (apply: boolean, restoreFocus: boolean) => {
-        if (finished) return;
-        finished = true;
-        if (apply) {
-          const num = parseInt(input.value, 10);
-          if (num > 0) {
-            const clamped = Math.min(500, num);
-            this.ensureLsOption(clamped);
-            this.lsSelect.value = String(clamped);
-            syncCustomSelect(this.lsSelect);
-            this.dispatcher.dispatch('format:line-spacing', { value: clamped });
-          }
-        }
-        input.remove();
-        host.style.display = '';
-        if (restoreFocus) requestEditorFocusRestore(document);
-      };
-
-      input.addEventListener('keydown', (ke) => {
-        if (ke.key === 'Enter') { ke.preventDefault(); finish(true, true); }
-        else if (ke.key === 'Escape') { ke.preventDefault(); finish(false, true); }
-      });
-      input.addEventListener('blur', () => {
-        const active = document.activeElement;
-        const shouldRestore = !active || active === document.body || active === input;
-        finish(true, shouldRestore);
-      });
-    });
-
-    // ▲ 버튼: +5%
-    this.btnLsUp.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      const cur = Number(this.lsSelect.value) || 160;
-      const next = Math.min(500, cur + 5);
-      this.ensureLsOption(next);
-      this.lsSelect.value = String(next);
-      syncCustomSelect(this.lsSelect);
-      this.dispatcher.dispatch('format:line-spacing', { value: next });
-    });
-
-    // ▼ 버튼: -5%
-    this.btnLsDown.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      const cur = Number(this.lsSelect.value) || 160;
-      const next = Math.max(5, cur - 5);
-      this.ensureLsOption(next);
-      this.lsSelect.value = String(next);
-      syncCustomSelect(this.lsSelect);
-      this.dispatcher.dispatch('format:line-spacing', { value: next });
-    });
-  }
-
-  /** 프리셋에 없는 줄간격 값이면 option을 동적 추가한다 */
-  private ensureLsOption(val: number): void {
-    const str = String(val);
-    if (!this.lsSelect.querySelector(`option[value="${str}"]`)) {
-      const opt = document.createElement('option');
-      opt.value = str;
-      opt.textContent = `${val} %`;
-      // 올바른 위치에 삽입 (정렬 순서)
-      let inserted = false;
-      for (const existing of this.lsSelect.options) {
-        if (Number(existing.value) > val) {
-          this.lsSelect.insertBefore(opt, existing);
-          inserted = true;
-          break;
-        }
-      }
-      if (!inserted) this.lsSelect.appendChild(opt);
-    }
-    syncCustomSelect(this.lsSelect);
-  }
-
-  /** 글꼴 선택 + 크기 변경 이벤트 */
   private setupFontControls(): void {
-    this.populateFontSetOptions();
-    this.populateLocalFontOptions();
+    populateFontSetOptions(this.fontName);
+    populateLocalFontOptions(this.fontName);
 
     this.fontName.addEventListener('change', () => {
       const name = this.fontName.value;
       if (!name) return;
-
-      // 대표 글꼴 세트 선택인지 확인
-      const fontSet = this.findFontSetByName(name);
-      if (fontSet) {
-        void this.applyFontSet(fontSet);
-        return;
-      }
-
-      void this.applyFontSelection(name);
+      const fontSet = findFontSetByValue(name);
+      if (fontSet) void this.applyFontSet(fontSet);
+      else void this.applyFontSelection(name);
     });
 
-    // 언어 선택 변경 시 해당 언어의 글꼴명을 드롭다운에 표시
     this.fontLang.addEventListener('change', () => {
-      this.updateFontNameByLang();
+      const displayFont = resolveFontNameByLang(this.fontLang.value, this.lastFontFamilies);
+      if (displayFont) setFontNameSelectValue(this.fontName, displayFont);
     });
 
-    // 크기 입력 (Enter 키 또는 포커스 해제/변경 시 확정)
     const commitFontSizeInput = () => {
       const pt = parseFloat(this.fontSize.value);
       if (!isNaN(pt) && pt > 0) {
@@ -288,46 +167,34 @@ export class Toolbar {
     });
     this.fontSize.addEventListener('change', commitFontSizeInput);
 
-    // 크기 증감 버튼
-    this.btnSizeUp.addEventListener('mousedown', (e) => {
-      e.preventDefault();
+    const stepFontSize = (delta: number) => {
       const pt = parseFloat(this.fontSize.value) || 10;
-      const newPt = Math.min(4096, pt + 1);
-      this.fontSize.value = String(newPt);
-      this.eventBus.emit('format-char', { fontSize: Math.round(newPt * 100) } as CharProperties);
-    });
-
-    this.btnSizeDown.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      const pt = parseFloat(this.fontSize.value) || 10;
-      const newPt = Math.max(1, pt - 1);
-      this.fontSize.value = String(newPt);
-      this.eventBus.emit('format-char', { fontSize: Math.round(newPt * 100) } as CharProperties);
-    });
+      const nextPt = Math.max(1, Math.min(4096, pt + delta));
+      this.fontSize.value = String(nextPt);
+      this.eventBus.emit('format-char', { fontSize: Math.round(nextPt * 100) } as CharProperties);
+    };
+    this.btnSizeUp.addEventListener('mousedown', (e) => { e.preventDefault(); stepFontSize(1); });
+    this.btnSizeDown.addEventListener('mousedown', (e) => { e.preventDefault(); stepFontSize(-1); });
   }
 
-  /** 문서 로드 시 글꼴 드롭다운을 기본/문서/대표/로컬 글꼴로 재구성한다. */
   initFontDropdown(docFonts?: string[]): void {
     closeToolbarPopup();
     this.beginFontApplyRequest();
     this.lastFontFamilies = undefined;
-    const baseFonts = ['함초롬바탕', '함초롬돋움', '맑은 고딕', '나눔고딕', '바탕', '돋움', '궁서'];
-    this.fontName.replaceChildren();
-    const seen = new Set<string>();
-    for (const name of [...baseFonts, ...(docFonts ?? [])]) {
-      if (seen.has(name)) continue;
-      const option = document.createElement('option');
-      option.value = name;
-      option.textContent = name;
-      this.fontName.appendChild(option);
-      seen.add(name);
-    }
+    initBaseFontOptions(this.fontName, docFonts);
     this.populateFontSetOptions();
     this.populateLocalFontOptions();
     syncCustomSelect(this.fontName);
   }
 
-  /** 글자색 피커 이벤트 */
+  private populateFontSetOptions(): void {
+    populateFontSetOptions(this.fontName);
+  }
+
+  private populateLocalFontOptions(): void {
+    populateLocalFontOptions(this.fontName);
+  }
+
   private setupColorPicker(): void {
     setupColorPicker(this.btnTextColor.parentElement!, (color) => {
       this.colorBar.style.background = color;
@@ -335,7 +202,6 @@ export class Toolbar {
     }, { remember: true, documentVersion: () => this.documentVersion });
   }
 
-  /** 형광펜 팔레트 설정 */
   private setupHighlightPicker(): HTMLInputElement {
     const picker = setupColorPicker(this.btnHighlight.parentElement!, (color) => {
       this.highlightBar.style.background = color;
@@ -345,7 +211,6 @@ export class Toolbar {
     return picker;
   }
 
-  /** 문단 정렬 버튼 이벤트 → 커맨드 디스패치 */
   private setupAlignButtons(): void {
     const aligns: [string, string, string][] = [
       ['#btn-align-left', 'left', 'format:align-left'],
@@ -356,86 +221,26 @@ export class Toolbar {
       ['#btn-align-split', 'split', 'format:align-split'],
     ];
     for (const [sel, alignment, cmdId] of aligns) {
-      const btn = this.container.querySelector(sel) as HTMLButtonElement;
-      if (btn) {
-        this.alignButtons.push({ button: btn, alignment });
-        btn.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          this.dispatcher.dispatch(cmdId);
-        });
-        btn.addEventListener('click', (event) => {
-          if (event.detail === 0) this.dispatcher.dispatch(cmdId);
-        });
-      }
+      const btn = this.container.querySelector(sel) as HTMLButtonElement | null;
+      if (!btn) continue;
+      this.alignButtons.push({ button: btn, alignment });
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this.dispatcher.dispatch(cmdId);
+      });
+      btn.addEventListener('click', (event) => {
+        if (event.detail === 0) this.dispatcher.dispatch(cmdId);
+      });
     }
   }
 
-  /** 글머리표 버튼 팝업 (18종 선택 그리드) */
-  private setupBulletPopup(): void {
-    const btn = document.getElementById('tb-bullet');
-    if (!btn) return;
-
-    const BULLETS = [
-      '●', '■', '◆', '▶', '○', '□',
-      '◇', '▷', '★', '☆', '♠', '♣',
-      '♥', '♦', '✓', '→', '-', '·',
-    ];
-
-    let popup: HTMLDivElement | null = null;
-    const showPopup = () => {
-      if (popup) { popup.remove(); popup = null; return; }
-      popup = document.createElement('div');
-      popup.className = 'bullet-popup';
-      popup.style.cssText = 'position:fixed;z-index:1000;background:var(--color-surface-raised, #fff);border:1px solid var(--ui-border-light, #b0b8c8);border-radius:4px;box-shadow:var(--shadow-dropdown);padding:6px;display:grid;grid-template-columns:repeat(6,1fr);gap:4px;';
-      const rect = btn.getBoundingClientRect();
-      const popupWidth = 6 * 34 + 5 * 4 + 12;
-      const clampedLeft = Math.max(8, Math.min(rect.left, window.innerWidth - popupWidth - 8));
-      popup.style.left = `${clampedLeft}px`;
-      popup.style.top = `${rect.bottom + 2}px`;
-      for (const ch of BULLETS) {
-        const cell = document.createElement('button');
-        cell.type = 'button';
-        cell.style.cssText = 'width:34px;height:34px;border:1px solid var(--color-border, #ddd);border-radius:3px;background:var(--color-surface, #fff);color:var(--color-text);cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center;';
-        cell.textContent = ch;
-        cell.title = ch;
-        cell.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          popup?.remove();
-          popup = null;
-          this.dispatcher.dispatch('format:apply-bullet', { bulletChar: ch });
-        });
-        cell.addEventListener('mouseenter', () => { cell.style.background = 'var(--ui-hover)'; });
-        cell.addEventListener('mouseleave', () => { cell.style.background = 'var(--color-surface, #fff)'; });
-        popup.appendChild(cell);
-      }
-      document.body.appendChild(popup);
-      const close = (e: MouseEvent) => {
-        if (popup && !popup.contains(e.target as Node) && e.target !== btn) {
-          popup.remove(); popup = null;
-          document.removeEventListener('mousedown', close);
-        }
-      };
-      setTimeout(() => document.addEventListener('mousedown', close), 0);
-    };
-
-    btn.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      showPopup();
-    });
-  }
-
-  /** 스타일 드롭다운 change 이벤트 → 커맨드 디스패치 */
   private setupStyleDropdown(): void {
     this.styleName.addEventListener('change', () => {
       const styleId = parseInt(this.styleName.value);
-      if (!isNaN(styleId)) {
-        this.dispatcher.dispatch('format:apply-style', { styleId });
-      }
+      if (!isNaN(styleId)) this.dispatcher.dispatch('format:apply-style', { styleId });
     });
   }
 
-  /** 문서 로드 시 스타일 목록으로 드롭다운을 채운다 */
   initStyleDropdown(): void {
     this.lastFontFamilies = undefined;
     try {
@@ -454,14 +259,13 @@ export class Toolbar {
     }
   }
 
-  /** 커서 위치의 문단 속성(줄간격 등)을 도구 모음에 반영한다 */
   private updateParaState(props: ParaProperties): void {
     for (const { button, alignment } of this.alignButtons) {
-      this.setActive(button, props.alignment === alignment);
+      button.classList.toggle('active', props.alignment === alignment);
     }
     if (props.lineSpacingType === 'Percent' && props.lineSpacing !== undefined) {
       const val = Math.round(props.lineSpacing);
-      this.ensureLsOption(val);
+      ensureLineSpacingOption(this.lsSelect, val);
       this.lsSelect.value = String(val);
       syncCustomSelect(this.lsSelect);
       return;
@@ -470,181 +274,54 @@ export class Toolbar {
     syncCustomSelect(this.lsSelect);
   }
 
-  /** 커서 위치의 스타일을 드롭다운에 반영한다 */
   private updateStyleState(info: { id: number; name: string }): void {
     if (!this.styleDropdownInitialized) return;
     this.styleName.value = String(info.id);
     syncCustomSelect(this.styleName);
   }
 
-  /** 커서 위치의 서식을 도구 모음에 반영한다 */
   updateState(props: CharProperties): void {
-    // B/I/U/S + 양각/음각/외곽선/위첨/아래첨 토글 상태
-    this.setActive(this.btnBold, !!props.bold);
-    this.setActive(this.btnItalic, !!props.italic);
-    this.setActive(this.btnUnderline, !!props.underline);
-    this.setActive(this.btnStrike, !!props.strikethrough);
-    // 글자 효과 드롭다운: 항목별 active 표시 + 메인 버튼 active
+    this.btnBold.classList.toggle('active', !!props.bold);
+    this.btnItalic.classList.toggle('active', !!props.italic);
+    this.btnUnderline.classList.toggle('active', !!props.underline);
+    this.btnStrike.classList.toggle('active', !!props.strikethrough);
+
     const fxState: Record<string, boolean> = {
       emboss: !!props.emboss,
       engrave: !!props.engrave,
-      outline: !!(props.outlineType),
+      outline: Boolean(props.outlineType),
       superscript: !!props.superscript,
       subscript: !!props.subscript,
     };
     let anyFxActive = false;
     for (const item of this.charfxMenu.querySelectorAll<HTMLElement>('.sb-dropdown-item')) {
-      const fmt = item.dataset.format ?? '';
-      const on = fxState[fmt] ?? false;
+      const on = fxState[item.dataset.format ?? ''] ?? false;
       item.classList.toggle('active', on);
       if (on) anyFxActive = true;
     }
-    this.setActive(this.charfxBtn, anyFxActive);
+    this.charfxBtn.classList.toggle('active', anyFxActive);
 
-    // fontFamilies 배열 저장 (언어별 글꼴 선택용)
-    if (props.fontFamilies) {
-      this.lastFontFamilies = props.fontFamilies;
-    }
-
-    // 글꼴명 — 선택된 언어 카테고리에 따라 표시
-    const displayFont = this.getDisplayFontFamily(props);
-    if (displayFont) {
-      this.setFontNameValue(displayFont);
-    }
-
-    // 글자 크기 (HWPUNIT → pt, 1pt = 100 HWPUNIT)
-    if (props.fontSize !== undefined) {
-      const pt = props.fontSize / 100;
-      this.fontSize.value = pt.toFixed(1);
-    }
-
-    // 글자색
+    if (props.fontFamilies) this.lastFontFamilies = props.fontFamilies;
+    const displayFont = resolveDisplayFontFamily(this.fontLang.value, props);
+    if (displayFont) setFontNameSelectValue(this.fontName, displayFont);
+    if (props.fontSize !== undefined) this.fontSize.value = (props.fontSize / 100).toFixed(1);
     if (props.textColor) {
       this.colorBar.style.background = props.textColor;
       this.colorPicker.value = props.textColor;
     }
-
-    // 형광펜 색상 표시
     if (props.shadeColor) {
       this.highlightBar.style.background = props.shadeColor;
       this.highlightPicker.value = props.shadeColor;
     }
   }
 
-  /** 문서 로드 상태에 따라 활성화/비활성화 */
   setEnabled(enabled: boolean): void {
     if (!enabled) this.documentVersion += 1;
-    this.enabled = enabled;
-    const opacity = enabled ? '1' : '0.5';
-    this.container.style.opacity = opacity;
+    this.container.style.opacity = enabled ? '1' : '0.5';
     this.container.style.pointerEvents = enabled ? 'auto' : 'none';
     this.container.setAttribute('aria-disabled', String(!enabled));
     this.container.inert = !enabled;
     if (!enabled) closeToolbarPopup();
-  }
-
-  /** 선택된 언어 카테고리에 해당하는 글꼴명을 반환한다 */
-  private getDisplayFontFamily(props: CharProperties): string | undefined {
-    const langVal = this.fontLang.value;
-    if (langVal !== 'all' && props.fontFamilies) {
-      const idx = parseInt(langVal, 10);
-      if (idx >= 0 && idx < props.fontFamilies.length) {
-        return props.fontFamilies[idx];
-      }
-    }
-    return props.fontFamily;
-  }
-
-  /** 언어 콤보 변경 시 해당 언어의 글꼴명을 드롭다운에 표시한다 */
-  private updateFontNameByLang(): void {
-    if (!this.lastFontFamilies) return;
-    const langVal = this.fontLang.value;
-    let displayFont: string | undefined;
-    if (langVal === 'all') {
-      displayFont = this.lastFontFamilies[0]; // 한글 기준
-    } else {
-      const idx = parseInt(langVal, 10);
-      if (idx >= 0 && idx < this.lastFontFamilies.length) {
-        displayFont = this.lastFontFamilies[idx];
-      }
-    }
-    if (displayFont) {
-      this.setFontNameValue(displayFont);
-    }
-  }
-
-  private setFontNameValue(displayFont: string): void {
-    if (!this.fontName.querySelector(`option[value="${CSS.escape(displayFont)}"]`)) {
-      const opt = document.createElement('option');
-      opt.value = displayFont;
-      opt.textContent = displayFont;
-      this.fontName.appendChild(opt);
-    }
-    this.fontName.value = displayFont;
-    syncCustomSelect(this.fontName);
-  }
-
-  private setActive(btn: HTMLElement, active: boolean): void {
-    btn.classList.toggle('active', active);
-  }
-
-  /** 대표 글꼴 optgroup을 #font-name 드롭다운에 추가 */
-  private populateFontSetOptions(): void {
-    const fontSets = userSettings.getAllFontSets();
-    if (fontSets.length === 0) return;
-
-    // 기존 optgroup 제거 (재호출 대비)
-    this.fontName.querySelectorAll('optgroup[data-hop-font-group="font-set"]').forEach(g => g.remove());
-
-    const group = document.createElement('optgroup');
-    group.label = t('dialog.toolbar.label.xfef286');
-    group.dataset.hopFontGroup = 'font-set';
-
-    for (const fs of fontSets) {
-      const opt = document.createElement('option');
-      opt.value = `__fontset__${fs.name}`;
-      opt.textContent = `◆ ${fs.name}`;
-      group.appendChild(opt);
-    }
-
-    this.fontName.insertBefore(group, this.fontName.firstChild);
-    syncCustomSelect(this.fontName);
-  }
-
-  /** 로컬 글꼴 optgroup을 #font-name 드롭다운에 추가 */
-  private populateLocalFontOptions(): void {
-    // 기존 로컬 글꼴 optgroup 제거 (재호출 대비)
-    this.fontName.querySelectorAll('optgroup[data-hop-font-group="local"]').forEach(g => g.remove());
-
-    const localFonts = getLocalFonts();
-    if (localFonts.length === 0) return;
-
-    const group = document.createElement('optgroup');
-    group.label = t('dialog.options.localTitle.text');
-    group.dataset.hopFontGroup = 'local';
-
-    for (const name of localFonts) {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = name;
-      group.appendChild(opt);
-    }
-
-    // 대표 글꼴 optgroup 다음에 삽입
-    const fontSetGroup = this.fontName.querySelector('optgroup[data-hop-font-group="font-set"]');
-    if (fontSetGroup?.nextSibling) {
-      this.fontName.insertBefore(group, fontSetGroup.nextSibling);
-    } else {
-      this.fontName.insertBefore(group, this.fontName.firstChild);
-    }
-    syncCustomSelect(this.fontName);
-  }
-
-  /** 대표 글꼴 세트 이름으로 FontSet 검색 */
-  private findFontSetByName(value: string): FontSet | undefined {
-    if (!value.startsWith('__fontset__')) return undefined;
-    const name = value.slice('__fontset__'.length);
-    return userSettings.getAllFontSets().find(fs => fs.name === name);
   }
 
   private beginFontApplyRequest(): number {
@@ -656,7 +333,6 @@ export class Toolbar {
     return requestId === this.fontApplyRequestId;
   }
 
-  /** 대표 글꼴 세트를 7개 언어에 일괄 적용 */
   private async applyFontSelection(name: string): Promise<void> {
     const requestId = this.beginFontApplyRequest();
     const authoringName = sanitizeAuthoringFontFamily(name);
@@ -665,25 +341,19 @@ export class Toolbar {
 
     const langVal = this.fontLang.value;
     if (langVal === 'all') {
-      // 전체 언어 일괄 적용
       const fontId = this.wasm.findOrCreateFontId(authoringName);
-      if (fontId >= 0) {
-        this.eventBus.emit('format-char', { fontId } as CharProperties);
-      }
+      if (fontId >= 0) this.eventBus.emit('format-char', { fontId } as CharProperties);
       return;
     }
 
-    // 특정 언어만 적용 (fontIds 배열)
     const langIdx = parseInt(langVal, 10);
     const fontId = this.wasm.findOrCreateFontIdForLang(langIdx, authoringName);
     if (fontId >= 0 && this.lastFontFamilies) {
-      // 현재 fontIds를 기반으로 해당 언어만 교체
       const ids: number[] = [];
       for (let i = 0; i < 7; i++) {
         if (i === langIdx) {
           ids.push(fontId);
         } else {
-          // 다른 언어는 현재 글꼴 ID 유지 (기존 값 조회)
           const existingName = this.lastFontFamilies[i] || this.lastFontFamilies[0];
           ids.push(this.wasm.findOrCreateFontIdForLang(i, existingName));
         }
@@ -700,11 +370,7 @@ export class Toolbar {
     const authoringFonts = langKeys.map((key) => sanitizeAuthoringFontFamily(fs[key]));
     await loadWebFonts(authoringFonts).catch(() => undefined);
     if (!this.isLatestFontApplyRequest(requestId)) return;
-    const ids: number[] = [];
-    for (let i = 0; i < 7; i++) {
-      const fontName = authoringFonts[i];
-      ids.push(this.wasm.findOrCreateFontIdForLang(i, fontName));
-    }
+    const ids = authoringFonts.map((fontName, i) => this.wasm.findOrCreateFontIdForLang(i, fontName));
     this.eventBus.emit('format-char', { fontIds: ids } as CharProperties);
   }
 }

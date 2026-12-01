@@ -1,3 +1,4 @@
+import { requestEditorFocusRestore } from '../host/editor-focus-guard';
 import { t } from '../hop-i18n';
 
 export interface MobileTouchToolbarOptions {
@@ -22,18 +23,22 @@ export class MobileTouchToolbar {
       'hop-touch-btn hop-touch-mode-btn',
       () => {
         this.setDragSelectEnabled(!this.dragSelectEnabled);
+        requestEditorFocusRestore();
       },
     );
     this.dragModeBtn.setAttribute('aria-pressed', 'false');
 
     const copyBtn = this.createButton(t('hop.touch.copy'), 'hop-touch-btn', () => {
       this.options.dispatchCommand('edit:copy');
+      requestEditorFocusRestore();
     });
     const cutBtn = this.createButton(t('hop.touch.cut'), 'hop-touch-btn', () => {
       this.options.dispatchCommand('edit:cut');
+      requestEditorFocusRestore();
     });
     const pasteBtn = this.createButton(t('hop.touch.paste'), 'hop-touch-btn', () => {
       this.options.dispatchCommand('edit:paste');
+      requestEditorFocusRestore();
     });
     const menuBtn = this.createButton(t('hop.touch.menu'), 'hop-touch-btn hop-touch-menu-btn', () => {
       this.options.openContextMenuAtSelection();

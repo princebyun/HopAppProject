@@ -10,6 +10,7 @@ import type {
   DesktopUpdateState,
 } from './tauri-bridge';
 import { closeToolbarPopup } from '../ui/toolbar-popup';
+import { requestEditorFocusRestore } from '../host/editor-focus-guard';
 import { t } from '../hop-i18n';
 
 type DesktopRuntimeBridge = Partial<
@@ -197,6 +198,12 @@ async function confirmAndDestroyWindow(
   }
 }
 
+function readStatusMessage(): string {
+  return typeof document !== 'undefined'
+    ? (document.getElementById('sb-message')?.textContent ?? '')
+    : '';
+}
+
 async function openLatestDesktopDocument({
   bridge,
   eventBus,
@@ -215,10 +222,12 @@ async function openLatestDesktopDocument({
   }
   if (!bridge.openDocumentByPath) return;
 
+  const previousStatus = readStatusMessage();
   try {
     setMessage(t('hop.status.loadingFile'));
     const loaded = await bridge.openDocumentByPath(path);
     if (loaded) eventBus.emit('desktop-document-loaded', loaded);
+    else setMessage(previousStatus);
   } catch (error) {
     const errMsg = t('hop.status.fileLoadFailed', { error: String(error) });
     setMessage(errMsg);
@@ -264,9 +273,11 @@ async function openPendingAndroidDocuments({
     const docs = await bridge.takePendingAndroidOpenDocs();
     const latest = docs[docs.length - 1];
     if (!latest) return;
+    const previousStatus = readStatusMessage();
     setMessage(t('hop.status.loadingFile'));
     const loaded = await bridge.openPickedAndroidDocument(latest);
     if (loaded) eventBus.emit('desktop-document-loaded', loaded);
+    else setMessage(previousStatus);
   } catch (error) {
     const errMsg = t('hop.status.fileLoadFailed', { error: String(error) });
     setMessage(errMsg);
@@ -298,6 +309,7 @@ function handleAndroidBackNavigation(
   );
   if (floatingPopups.length > 0) {
     floatingPopups.forEach((el) => el.remove());
+    requestEditorFocusRestore();
     return true;
   }
 
@@ -307,6 +319,7 @@ function handleAndroidBackNavigation(
   if (openOverlays.length > 0) {
     closeToolbarPopup();
     openOverlays.forEach((el) => el.classList.remove('open', 'visible'));
+    requestEditorFocusRestore();
     return true;
   }
 

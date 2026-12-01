@@ -11,6 +11,8 @@ const NON_EDITOR_CHROME_SELECTOR = [
   '#ruler-corner',
   '.context-menu',
   '.bullet-popup',
+  '.hop-touch-quickbar',
+  '.hop-sel-handle',
 ].join(', ');
 const EDITABLE_TARGET_SELECTOR = 'input, textarea, select, [contenteditable="true"], [contenteditable=""]';
 

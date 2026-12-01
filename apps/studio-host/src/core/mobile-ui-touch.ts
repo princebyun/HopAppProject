@@ -1,3 +1,44 @@
+export interface ContainerScrollLock {
+  lock(): void;
+  unlock(): void;
+}
+
+const activeScrollLocks = new WeakMap<HTMLElement, { count: number; savedOverflow: string }>();
+
+/**
+ * Reference-counted, idempotent overflow scroll lock shared across touch drag
+ * and selection-handle interactions so overlapping locks never leave overflow stuck.
+ */
+export function createContainerScrollLock(container: HTMLElement): ContainerScrollLock {
+  let locked = false;
+
+  const lock = (): void => {
+    if (locked || !container.style) return;
+    locked = true;
+    const existing = activeScrollLocks.get(container);
+    if (existing) {
+      existing.count += 1;
+      return;
+    }
+    activeScrollLocks.set(container, { count: 1, savedOverflow: container.style.overflow });
+    container.style.overflow = 'hidden';
+  };
+
+  const unlock = (): void => {
+    if (!locked) return;
+    locked = false;
+    const existing = activeScrollLocks.get(container);
+    if (!existing) return;
+    existing.count -= 1;
+    if (existing.count <= 0) {
+      activeScrollLocks.delete(container);
+      if (container.style) container.style.overflow = existing.savedOverflow;
+    }
+  };
+
+  return { lock, unlock };
+}
+
 export interface FrameCoalescer {
   schedule(clientX: number, clientY: number): void;
   flush(): void;

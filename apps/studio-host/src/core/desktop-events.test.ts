@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EDITOR_FOCUS_RESTORE_EVENT } from '../host/editor-focus-guard';
 import { createDesktopDocument, setupDesktopEvents } from './desktop-events';
 import { hydrateDesktopPlatform, resetDesktopPlatformOverride } from './platform';
 
@@ -411,12 +412,17 @@ describe('desktop events', () => {
     };
     (globalThis as { window?: unknown }).window = winStub;
     const removeFloating = vi.fn();
+    const dispatchedEvents: string[] = [];
     (globalThis as { document?: unknown }).document = {
       querySelector: vi.fn(() => null),
       querySelectorAll: vi.fn((selector: string) =>
         selector.includes('.context-menu') ? [{ remove: removeFloating }] : [],
       ),
       getElementById: vi.fn(() => null),
+      dispatchEvent: vi.fn((event: { type: string }) => {
+        dispatchedEvents.push(event.type);
+        return true;
+      }),
     };
 
     const destroyCurrentWindow = vi.fn();
@@ -434,7 +440,37 @@ describe('desktop events', () => {
 
     expect((winStub.__hopHandleAndroidBack as () => boolean)()).toBe(true);
     expect(removeFloating).toHaveBeenCalledOnce();
+    expect(dispatchedEvents).toContain(EDITOR_FOCUS_RESTORE_EVENT);
     expect(destroyCurrentWindow).not.toHaveBeenCalled();
+  });
+
+  it('restores the previous status message when an Android external open is canceled', async () => {
+    await hydrateDesktopPlatform(async () => 'android');
+    installTauriMocks();
+    (globalThis as { window?: unknown }).window = {
+      __TAURI_INTERNALS__: {},
+      addEventListener: vi.fn(),
+    };
+    (globalThis as { document?: unknown }).document = {
+      getElementById: vi.fn((id: string) => (id === 'sb-message' ? { textContent: '수정됨' } : null)),
+    };
+
+    const setMessage = vi.fn();
+    await setupDesktopEvents({
+      bridge: {
+        takePendingAndroidOpenDocs: vi.fn().mockResolvedValue([
+          { cachePath: '/cache/a.hwp', contentUri: 'content://doc/1', fileName: 'a.hwp' },
+        ]),
+        openPickedAndroidDocument: vi.fn().mockResolvedValue(null),
+      },
+      dispatcher: { dispatch: vi.fn() } as never,
+      eventBus: { emit: vi.fn() } as never,
+      setMessage,
+      onUpdateState: vi.fn(),
+    });
+
+    expect(setMessage).toHaveBeenCalledWith('파일 로딩 중...');
+    expect(setMessage).toHaveBeenLastCalledWith('수정됨');
   });
 });
 

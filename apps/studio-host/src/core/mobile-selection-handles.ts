@@ -1,5 +1,5 @@
 import type { TouchAdapterInputHandlerLike } from './mobile-touch-hit';
-import { createFrameCoalescer } from './mobile-ui-touch';
+import { createContainerScrollLock, createFrameCoalescer } from './mobile-ui-touch';
 
 export interface SelectionHandlesController {
   sync(): void;
@@ -69,8 +69,8 @@ export function createTouchSelectionHandles(
 
   const startHandle = createHandleElement('start');
   const endHandle = createHandleElement('end');
+  const scrollLock = createContainerScrollLock(container);
   let activeHandle: 'start' | 'end' | null = null;
-  let savedOverflow = '';
   let lastCoordsKey = '';
 
   const attachToScrollContent = (): HTMLElement | null => {
@@ -174,10 +174,7 @@ export function createTouchSelectionHandles(
 
         activeHandle = which;
         ih.isDragging = true;
-        if (container.style) {
-          savedOverflow = container.style.overflow;
-          container.style.overflow = 'hidden';
-        }
+        scrollLock.lock();
       },
       { passive: false },
     );
@@ -206,9 +203,7 @@ export function createTouchSelectionHandles(
         ih.updateCaret?.(true);
         ih.updateSelection?.();
       }
-      if (container.style) {
-        container.style.overflow = savedOverflow;
-      }
+      scrollLock.unlock();
       sync();
     };
 
@@ -224,6 +219,8 @@ export function createTouchSelectionHandles(
     clear,
     dispose() {
       dragCoalescer.cancel();
+      activeHandle = null;
+      scrollLock.unlock();
       startHandle.remove();
       endHandle.remove();
     },

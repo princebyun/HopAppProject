@@ -19,6 +19,7 @@ import {
   updateTouchPoint,
 } from './mobile-touch-state';
 import {
+  createContainerScrollLock,
   createFrameCoalescer,
   dispatchSyntheticMouse,
   installMobileUiTouchHelpers,
@@ -30,9 +31,15 @@ export {
   type TouchAdapterInputHandlerLike,
 };
 
+export interface TouchAdapterEventBusLike {
+  on(event: string, listener: (...args: unknown[]) => void): void;
+  off?(event: string, listener: (...args: unknown[]) => void): void;
+}
+
 export interface MobileTouchAdapterOptions {
   container: HTMLElement;
   getInputHandler(): TouchAdapterInputHandlerLike | null;
+  eventBus?: TouchAdapterEventBusLike;
   isDragSelectModeEnabled?(): boolean;
   onGestureComplete?(): void;
 }
@@ -47,12 +54,12 @@ function vibrateBriefly(): void {
 }
 
 export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): () => void {
-  const { container, getInputHandler, isDragSelectModeEnabled, onGestureComplete } = options;
+  const { container, getInputHandler, eventBus, isDragSelectModeEnabled, onGestureComplete } = options;
   const selectionHandles = createTouchSelectionHandles(container, getInputHandler);
+  const scrollLock = createContainerScrollLock(container);
   const disposeUiTouchHelpers = installMobileUiTouchHelpers();
   const state = createTouchGestureState(container);
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
-  let savedOverflow = '';
 
   const clearTimers = (): void => {
     if (holdTimer !== null) {
@@ -62,13 +69,11 @@ export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): (
   };
 
   const lockContainerScroll = (): void => {
-    if (!container.style) return;
-    savedOverflow = container.style.overflow;
-    container.style.overflow = 'hidden';
+    scrollLock.lock();
   };
 
   const unlockContainerScroll = (): void => {
-    if (container.style) container.style.overflow = savedOverflow;
+    scrollLock.unlock();
   };
 
   const applyDragPointToInputHandler = (clientX: number, clientY: number): void => {
@@ -220,6 +225,16 @@ export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): (
     state.mode = 'idle';
   };
 
+  const onDocumentSwapped = (): void => {
+    selectionHandles.clear();
+  };
+  const onDocumentEdited = (): void => {
+    selectionHandles.sync();
+  };
+  eventBus?.on('document-swapped', onDocumentSwapped);
+  eventBus?.on('document-changed', onDocumentEdited);
+  eventBus?.on('document-mutated', onDocumentEdited);
+
   container.addEventListener('contextmenu', onContextMenuCapture, true);
   container.addEventListener('touchstart', onTouchStart, { passive: true });
   container.addEventListener('touchmove', onTouchMove, { passive: false });
@@ -232,6 +247,9 @@ export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): (
     unlockContainerScroll();
     selectionHandles.dispose();
     disposeUiTouchHelpers();
+    eventBus?.off?.('document-swapped', onDocumentSwapped);
+    eventBus?.off?.('document-changed', onDocumentEdited);
+    eventBus?.off?.('document-mutated', onDocumentEdited);
     container.removeEventListener('contextmenu', onContextMenuCapture, true);
     container.removeEventListener('touchstart', onTouchStart);
     container.removeEventListener('touchmove', onTouchMove);

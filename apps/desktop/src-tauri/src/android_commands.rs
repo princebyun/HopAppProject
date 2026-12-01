@@ -8,9 +8,9 @@ use crate::state::AppState;
 #[cfg(target_os = "android")]
 use std::path::Path;
 use std::path::PathBuf;
+use tauri::AppHandle;
 #[cfg(target_os = "android")]
 use tauri::Manager;
-use tauri::AppHandle;
 use uuid::Uuid;
 
 #[cfg(target_os = "android")]
@@ -21,6 +21,11 @@ impl Drop for TempFileGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_only_err<T>() -> Result<T, String> {
+    Err(crate::ui_text::text("android.onlyCommand").to_string())
 }
 
 #[tauri::command]
@@ -37,11 +42,10 @@ pub async fn android_pick_document(app: AppHandle) -> Result<Option<AndroidPicke
         .await
         .map_err(|e| e.to_string())?
     }
-
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Err(crate::ui_text::text("android.onlyCommand").to_string())
+        android_only_err()
     }
 }
 
@@ -60,11 +64,10 @@ pub async fn android_open_content_uri(
         .await
         .map_err(|e| e.to_string())?
     }
-
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, content_uri);
-        Err(crate::ui_text::text("android.onlyCommand").to_string())
+        android_only_err()
     }
 }
 
@@ -84,7 +87,6 @@ pub async fn android_take_pending_open_docs(
         .await
         .map_err(|e| e.to_string())?
     }
-
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
@@ -106,11 +108,10 @@ pub async fn android_create_save_document(
         .await
         .map_err(|e| e.to_string())?
     }
-
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, suggested_name, mime_type);
-        Err(crate::ui_text::text("android.onlyCommand").to_string())
+        android_only_err()
     }
 }
 
@@ -124,11 +125,7 @@ pub fn android_prepare_staged_hwp_pdf_export(app: AppHandle) -> Result<String, S
     prepare_android_staging_file(&app, "export", "hwp")
 }
 
-fn prepare_android_staging_file(
-    app: &AppHandle,
-    marker: &str,
-    ext: &str,
-) -> Result<String, String> {
+fn prepare_android_staging_file(app: &AppHandle, marker: &str, ext: &str) -> Result<String, String> {
     let dir = android_staging_dir(app)?;
     let staged_path = dir.join(format!("hop-{}-{}.{}", marker, Uuid::new_v4().simple(), ext));
     allow_frontend_fs_file(app, &staged_path)?;
@@ -176,13 +173,7 @@ pub async fn android_save_to_uri(
                 .sessions
                 .lock()
                 .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?
-                .finalize_android_hwp_save(
-                    &doc_id,
-                    content_uri.clone(),
-                    &bytes,
-                    core,
-                    saved_edit_sequence,
-                )?;
+                .finalize_android_hwp_save(&doc_id, content_uri.clone(), &bytes, core, saved_edit_sequence)?;
             let _ = recent_documents::record_document_entry(&app, content_uri.clone(), display_name);
             if let Some(svg) = preview_svg {
                 recent_documents::cache_preview_svg(&app, &content_uri, &svg);
@@ -192,19 +183,10 @@ pub async fn android_save_to_uri(
         .await
         .map_err(|e| e.to_string())?
     }
-
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (
-            app,
-            doc_id,
-            staged_path,
-            content_uri,
-            display_name,
-            expected_revision,
-            saved_edit_sequence,
-        );
-        Err(crate::ui_text::text("android.onlyCommand").to_string())
+        let _ = (app, doc_id, staged_path, content_uri, display_name, expected_revision, saved_edit_sequence);
+        android_only_err()
     }
 }
 
@@ -221,7 +203,6 @@ pub async fn android_record_recent_document(
             recent_documents::cache_preview_svg(&app, &path, &svg);
             return Ok(());
         }
-
         #[cfg(target_os = "android")]
         if recent_documents::read_cached_preview_svg(&app, &path).is_none() {
             let source_path = app
@@ -240,7 +221,6 @@ pub async fn android_record_recent_document(
                 }));
             }
         }
-
         Ok(())
     })
     .await
@@ -271,9 +251,7 @@ pub async fn android_export_pdf_from_hwp_path(
                 &temp_pdf_path,
                 page_range,
                 font_dirs,
-                |phase, done, total, message| {
-                    emit_progress(&app, &job_id, phase, done, total, &message);
-                },
+                |phase, done, total, message| emit_progress(&app, &job_id, phase, done, total, &message),
             )?;
             crate::android_bridge::write_file_to_uri(
                 &app,
@@ -289,29 +267,15 @@ pub async fn android_export_pdf_from_hwp_path(
                     eprintln!("[pdf] external viewer launch skipped: {err}");
                 }
             }
-            emit_progress(
-                &app,
-                &job_id,
-                "done",
-                total,
-                total,
-                crate::ui_text::text("pdf.done"),
-            );
+            emit_progress(&app, &job_id, "done", total, total, crate::ui_text::text("pdf.done"));
             Ok(job_id)
         })
         .await
         .map_err(|e| e.to_string())?
     }
-
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (
-            app,
-            staged_path,
-            target_content_uri,
-            page_range,
-            open_after,
-        );
-        Err(crate::ui_text::text("android.onlyCommand").to_string())
+        let _ = (app, staged_path, target_content_uri, page_range, open_after);
+        android_only_err()
     }
 }

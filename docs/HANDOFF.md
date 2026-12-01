@@ -88,7 +88,7 @@ Release APK에 실기기 설치용 서명을 적용하려면, 기존 PC에서 �
 
 **1) 코드 검증 (APK 빌드 전 필수)**
 ```bash
-pnpm run test:studio      # Vitest (최근 기준: 29개 파일, 214개 테스트 통과)
+pnpm run test:studio      # Vitest (최근 기준: 29개 파일, 216개 테스트 통과)
 pnpm run test:e2e         # headless Chrome CDP E2E (IME 조합·포커스·선택 상자 7개 시나리오, 외부 패키지 무의존)
 pnpm run build:studio     # TypeScript 타입 체크(tsc) + Vite 프로덕션 번들
 pnpm run test:desktop     # Rust 단위 테스트 70개(Unix 71개) + 통합 테스트 24개
@@ -110,7 +110,7 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 **3) 최신 기준 APK 산출물 명세**
 | 구분 | 출력 경로 | 최근 크기 | 용도 및 특징 |
 | --- | --- | --- | --- |
-| **Signed Release APK** | `dist-apk/HOP-0.5.4-android-arm64-release.apk` | 약 `52.45 MB` | **실기기 설치용**, Rust `--release` + R8 난독화/최적화 + v2 서명 |
+| **Signed Release APK** | `dist-apk/HOP-0.5.4-android-arm64-release.apk` | 약 `52.41 MB` | **실기기 설치용**, Rust `--release` + R8 난독화/최적화 + v2 서명 |
 | **Debug APK** | `dist-apk/HOP-0.5.4-android-arm64-debug.apk` | 약 `647.33 MB` | 개발·디버깅용, JNI 디버그 심볼 포함, 디버그 키 서명 |
 
 **4) APK 서명 검증 (`apksigner`)**
@@ -190,6 +190,40 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 ## 6. 세션 인수인계 기록 (Handover Log)
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
+
+### [2026-12-01] (Windows 작업 PC) Android 터치·생명주기·CSS 5건 수정, `toolbar.ts`·`commands.rs`·`android_commands.rs` 리팩토링 및 Release APK 재빌드
+- **기준 커밋**: `8f38115` 기반 → 이번 세션 변경 사항 커밋으로 `origin/main` 반영
+- **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
+- **작업 환경**: Windows 작업 PC (PowerShell 5.1) / Antigravity — Node 24, `pnpm@10.33.0`, Rust `1.93.1`, JDK 17, Android SDK API 36, Chrome headless CDP
+- **완료된 작업**:
+  1. **Android 버그·안정성 5건 수정**:
+     - `mobile-touch-adapter.ts`·`main.ts`: `eventBus`의 `document-swapped`/`document-changed`/`document-mutated` 이벤트에 선택 핸들(`selectionHandles`) `clear()`/`sync()`를 연동해 오려두기·붙이기·삭제·문서 전환 후 물방울 핸들이 화면에 잔존하는 문제 수정
+     - `mobile-ui-touch.ts`·`mobile-touch-adapter.ts`·`mobile-selection-handles.ts`: 참조 카운트 기반 공용 `createContainerScrollLock` 도입 및 `dispose()` 시 잠금 해제 보강으로 드래그·핸들 중첩 시 영구 스크롤 잠김 방지
+     - `MainActivity.kt`·`HopAndroidPlugin.kt`: `WebView` 참조를 `WeakReference<WebView>`로 전환하고 `MainActivity.onDestroy()`에서 현재 Activity 참조 및 `lastInsetsKey` 초기화
+     - `desktop-events.ts`·`editor-focus-guard.ts`·`mobile-touch-toolbar.ts`: 외부 파일 열기 취소 시 `"파일 로딩 중..."` 이전 상태 복원, Android 뒤로가기로 팝업/오버레이 닫은 뒤 및 퀵바 버튼 실행 후 `requestEditorFocusRestore()` 호출, `NON_EDITOR_CHROME_SELECTOR`에 `.hop-touch-quickbar`·`.hop-sel-handle` 추가
+     - `styles/android.css`·`main.ts`: `html[data-mobile-touch="true"]`로 Android·coarse-pointer 중복 CSS 규칙 통합(`318 LOC → 238 LOC`)
+  2. **잔여 대형 파일 리팩토링**:
+     - `ui/toolbar.ts` (`710 LOC → 315 LOC`) → `ui/toolbar-line-spacing.ts`, `ui/toolbar-bullet-popup.ts`, `ui/toolbar-font-options.ts` 분리(불릿 팝업 인라인 하드코딩 hex 폴백도 테마 토큰으로 정리)
+     - `commands.rs` (`692 LOC → 554 LOC`) → `commands_paths.rs` 분리(경로 검증·스테이징 경로 + 단위 테스트)
+     - `android_commands.rs` (`317 LOC → 274 LOC`) → 비-Android 오류 헬퍼(`android_only_err`)로 정리
+  3. **Android Release APK 재빌드 및 서명 검증**:
+     - `node scripts/build-android-apk.mjs --release --skip-studio-build` 성공 및 `apksigner verify --verbose` v2 서명 통과
+- **검증 및 APK 상태**:
+  - `pnpm run test:studio`: **29개 파일, 216개 테스트 통과** (`mobile-touch-adapter.test.ts` +1, `desktop-events.test.ts` +1 추가)
+  - `node --test tests/android-safety.test.mjs tests/hop-version.test.mjs`: **6/6 통과**
+  - `pnpm run build:studio`: **`tsc && vite build` 통과** (`833ms`)
+  - `pnpm run test:e2e`: **headless Chrome CDP E2E 7/7 통과** (`7.88s`)
+  - `pnpm run test:desktop`: **단위 70개 + 통합 24개 통과**
+  - `pnpm run clippy:desktop`: **경고 0건, 오류 0건 통과**
+  - Android Release APK: `dist-apk/HOP-0.5.4-android-arm64-release.apk` (`52.41 MB`, `54,960,531` bytes, SHA-256 `e0831438c97048d8e0d2cd8fb7b23c424fb95817c4bc58a2a03be7a14fee07e3`, `apksigner verify` v2 서명 통과)
+  - 보안·경계 점검: `third_party/rhwp` 무변경, `git status --short`에 키스토어·비밀번호·APK·`.so`·`tauri.settings.gradle` 미포함 확인
+- **남은 이슈**:
+  - upstream(`third_party/rhwp`) 기능 부재 항목: 더블클릭/더블탭 단어 선택 (`third_party/rhwp` 읽기 전용 정책으로 HOP 단 미구현)
+  - `state.rs` Unix 전용 파일 권한 보존 테스트(`atomic_write_preserves_existing_unix_permissions`)는 Unix 환경에서만 실행됨
+- **다음 할 일**:
+  1. 필요 시 모바일 터치·물방울 핸들·IME 시나리오 E2E 확장
+  2. 추후 버전 업그레이드/배포 시 `package.json`·`tauri.conf.json`·`Cargo.toml`·`app/tauri.properties` 버전 동기화 및 Release APK 재빌드
+  3. ARM64 Linux 기기에서 작업 재개 시 `git pull --ff-only origin main` 후 초경량 `/home/droid/hop-build`에서 동기화·빌드(`GEMINI.md` 정책 적용)
 
 ### [2026-12-01] (Windows 작업 PC) 편집·저장 UX 개선, 터치·Kotlin·TS·Rust 모듈 리팩토링 및 Android Release APK 재빌드
 - **기준 커밋**: `0823df2` 기반 → 이번 세션 변경 사항 커밋으로 `origin/main` 반영

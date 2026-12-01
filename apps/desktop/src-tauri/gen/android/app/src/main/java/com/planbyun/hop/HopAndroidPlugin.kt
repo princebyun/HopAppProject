@@ -17,6 +17,7 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
 @TauriPlugin
@@ -24,10 +25,10 @@ class HopAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
-    private var webViewRef: WebView? = null
+    private var webViewRef: WeakReference<WebView>? = null
 
     override fun load(webView: WebView) {
-        webViewRef = webView
+        webViewRef = WeakReference(webView)
         MainActivity.attachWebView(webView)
         PendingIntentStore.onPendingChanged = { dispatchOpenDocsEvent() }
         ioExecutor.execute { AndroidDocumentStorage.cleanupStaleCacheDirs(activity.cacheDir) }
@@ -154,7 +155,7 @@ class HopAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun printCurrentWebview(invoke: Invoke) {
         val title = invoke.parseArgs(PrintWebviewArgs::class.java).title?.takeIf { it.isNotBlank() } ?: "HOP"
-        val webView = webViewRef ?: MainActivity.activeWebView
+        val webView = webViewRef?.get() ?: MainActivity.activeWebView
         if (webView == null) {
             invoke.reject(AndroidUiText.msg("인쇄할 WebView를 찾을 수 없습니다", "WebView not available for printing"))
             return
@@ -237,7 +238,7 @@ class HopAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun dispatchOpenDocsEvent() {
-        val webView = webViewRef ?: MainActivity.activeWebView ?: return
+        val webView = webViewRef?.get() ?: MainActivity.activeWebView ?: return
         activity.runOnUiThread {
             webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('hop-android-open-docs'));", null)
         }
