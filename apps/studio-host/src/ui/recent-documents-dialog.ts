@@ -1,4 +1,5 @@
 import type { RecentDocument } from '@/core/tauri-bridge';
+import { MODAL_DIALOG_CLOSED_EVENT } from '@/upstream/ui';
 import { t } from '../hop-i18n';
 
 export function openRecentDocumentsDialog(
@@ -59,6 +60,9 @@ export function openRecentDocumentsDialog(
     const close = (value: RecentDocument | null) => {
       document.removeEventListener('keydown', onKeyDown, true);
       overlay.remove();
+      if (value === null) {
+        document.dispatchEvent(new CustomEvent(MODAL_DIALOG_CLOSED_EVENT));
+      }
       resolve(value);
     };
 
@@ -103,7 +107,14 @@ export function openRecentDocumentsDialog(
         close(null);
       } else if (event.key === 'Enter') {
         event.preventDefault();
-        close(documents[selectedIndex] ?? null);
+        const active = document.activeElement;
+        if (active === cancelBtn || active === closeBtn) {
+          close(null);
+        } else if (active === clearBtn) {
+          clearBtn.click();
+        } else {
+          close(documents[selectedIndex] ?? null);
+        }
       } else if (event.key === 'ArrowDown') {
         event.preventDefault();
         selectedIndex = Math.min(documents.length - 1, selectedIndex + 1);

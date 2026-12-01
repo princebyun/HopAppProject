@@ -7,7 +7,7 @@ import {
 import { DocumentDirtyState, EventBus, initThemeSync } from '@/upstream/core';
 import type { DocumentInfo } from '@/upstream/core';
 import { createDesktopDocument, setupDesktopEvents } from '@/core/desktop-events';
-import { detectDesktopPlatform, hasPrimaryModifier, hydrateDesktopPlatform } from '@/core/platform';
+import { detectDesktopPlatform, hydrateDesktopPlatform } from '@/core/platform';
 import { CanvasView, Ruler } from '@/upstream/view';
 import {
   CellSelectionRenderer,
@@ -21,9 +21,7 @@ import {
   ContextMenu,
   MenuBar,
   MODAL_DIALOG_CLOSED_EVENT,
-  closeToolbarSplitMenus,
   initStyleToolbarOverflow,
-  setToolbarSplitOpen,
 } from '@/upstream/ui';
 import { loadWebFonts } from '@/core/font-loader';
 import { loadStoredLocalFonts } from '@/core/local-fonts';
@@ -48,7 +46,10 @@ import {
   installEditorFocusGuard,
   type EditorFocusInputHandler,
 } from './host/editor-focus-guard';
+import { setupGlobalShortcuts } from './host/global-shortcuts';
 import { createRendererSession } from './host/renderer-session';
+import { setupStatusBarAndEditorEvents, type DirtyAwareBridge } from './host/status-bar-events';
+import { setupToolbarButtons, setupZoomControls } from './host/toolbar-controls';
 
 const wasm = createBridge();
 const eventBus = new EventBus();
@@ -63,12 +64,6 @@ initThemeSync((effective, mode) => {
 });
 let desktopPlatform = detectDesktopPlatform();
 
-type DirtyAwareBridge = {
-  markDocumentDirty?(): void;
-  hasUnsavedChanges?(): boolean;
-};
-
-// E2E 테스트용 전역 노출 (개발 모드 전용)
 if (import.meta.env.DEV) {
   (window as any).__wasm = wasm;
   (window as any).__eventBus = eventBus;
@@ -80,13 +75,13 @@ let toolbar: Toolbar | null = null;
 let ruler: Ruler | null = null;
 let homeScreen: HomeScreen | null = null;
 let mobileTouchToolbar: MobileTouchToolbar | null = null;
+let totalSections = 1;
+let documentReplacementPending = false;
 
-// 상태 바 요소
 const sbMessage = () => document.getElementById('sb-message')!;
 const sbPage = () => document.getElementById('sb-page')!;
 const sbSection = () => document.getElementById('sb-section')!;
 const sbZoomVal = () => document.getElementById('sb-zoom-val')!;
-const ZOOM_STEP = 0.1;
 
 const commandRuntime = createCommandRuntime({
   wasm,
@@ -102,6 +97,103 @@ document.addEventListener(MODAL_DIALOG_CLOSED_EVENT, () => {
   if (inputHandler?.isActive()) inputHandler.focus();
 });
 
+function createEditorContextMenuTrigger(container: HTMLElement): () => void {
+  return () => {
+    const rect = container.getBoundingClientRect();
+    const cx = Math.round(rect.left + rect.width / 2);
+    const cy = Math.round(rect.top + Math.min(220, rect.height / 3));
+    const ctxEvent = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: cx,
+      clientY: cy,
+      button: 2,
+    }) as MouseEvent & { __hopAllowContextMenu?: boolean };
+    ctxEvent.__hopAllowContextMenu = true;
+    container.dispatchEvent(ctxEvent);
+  };
+}
+
+function wireRulerCommit(activeRuler: Ruler): void {
+  activeRuler.onCommitPin = (commit) => {
+    if (!inputHandler) return;
+    if (commit.kind === 'paraProps') {
+      inputHandler.applyParaPropsAtCursor(commit.props);
+      return;
+    }
+    inputHandler.executeOperation({
+      kind: 'snapshot',
+      operationType: 'pageMargin',
+      operation: (w) => {
+        w.setPageMargin(commit.pageIdx, commit.marginKind, commit.hwpunit);
+        return inputHandler!.getCursorPosition();
+      },
+    });
+  };
+}
+
+function wireTouchAndMobileSupport(
+  container: HTMLElement,
+  tableObjectRenderer: TableObjectRenderer,
+  tableResizeRenderer: TableResizeRenderer,
+  pictureObjectRenderer: TableObjectRenderer,
+): void {
+  const isMobileTouchUi = desktopPlatform === 'android'
+    || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches));
+  const hasTouchInput = isMobileTouchUi
+    || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+  let lastPointerType = isMobileTouchUi ? 'touch' : 'mouse';
+
+  if (isMobileTouchUi) {
+    document.addEventListener(
+      'pointerdown',
+      (event) => {
+        lastPointerType = (event as PointerEvent).pointerType || lastPointerType;
+      },
+      true,
+    );
+    const touchHitOptions = { shouldExpand: () => lastPointerType !== 'mouse' };
+    enhanceRendererTouchTargets(tableObjectRenderer as never, tableResizeRenderer as never, touchHitOptions);
+    enhanceRendererTouchTargets(pictureObjectRenderer as never, undefined, touchHitOptions);
+
+    mobileTouchToolbar = new MobileTouchToolbar({
+      host: document.getElementById('editor-area') ?? container,
+      hasDocument: () => wasm.pageCount > 0,
+      dispatchCommand: (cmdId) => { dispatcher.dispatch(cmdId); },
+      openContextMenuAtSelection: createEditorContextMenuTrigger(container),
+    });
+    installMobileViewportSupport({
+      container,
+      menuBar: document.getElementById('menu-bar'),
+      getPageCount: () => wasm.pageCount,
+      getFirstPageWidth: () => {
+        if (wasm.pageCount <= 0) return null;
+        try {
+          return wasm.getPageInfo(0).width;
+        } catch {
+          return null;
+        }
+      },
+      getZoom: () => canvasView?.getViewportManager().getZoom() ?? 1.0,
+      setZoom: (zoom, anchor) => { canvasView?.getViewportManager().setZoom(zoom, anchor); },
+      onVirtualKeyboardShown: () => {
+        if (inputHandler?.isActive()) {
+          // skipScroll = false so the active caret scrolls above the virtual keyboard.
+          (inputHandler as unknown as TouchAdapterInputHandlerLike).updateCaret?.(false);
+        }
+      },
+    });
+  }
+
+  if (hasTouchInput) {
+    installMobileTouchAdapter({
+      container,
+      getInputHandler: () => inputHandler as unknown as TouchAdapterInputHandlerLike | null,
+      isDragSelectModeEnabled: () => mobileTouchToolbar?.isDragSelectMode() ?? false,
+    });
+  }
+}
+
 async function initialize(): Promise<void> {
   const msg = sbMessage();
   try {
@@ -111,7 +203,7 @@ async function initialize(): Promise<void> {
     applyDesktopChromePlatformState(document, desktopPlatform);
     msg.textContent = t('hop.status.loadingWebFonts');
     await loadStoredLocalFonts().catch(() => null);
-    await loadWebFonts([]);  // CSS @font-face 등록 + CRITICAL 폰트만 로드
+    await loadWebFonts([]);
     msg.textContent = t('hop.status.loadingEngine');
     await wasm.initialize();
     msg.textContent = t('hop.status.chooseFile');
@@ -119,26 +211,15 @@ async function initialize(): Promise<void> {
     const container = document.getElementById('scroll-container')!;
     canvasView = new CanvasView(container, wasm, eventBus, rendererSession);
     homeScreen = new HomeScreen(container, wasm, {
-      openFile: () => {
-        dispatcher.dispatch('file:open');
-      },
-      createNewDocument: () => {
-        dispatcher.dispatch('file:new-doc');
-      },
+      openFile: () => { dispatcher.dispatch('file:open'); },
+      createNewDocument: () => { dispatcher.dispatch('file:new-doc'); },
       quitApp: desktopPlatform === 'android'
-        ? () => {
-            dispatcher.dispatch('file:quit');
-          }
+        ? () => { dispatcher.dispatch('file:quit'); }
         : undefined,
-      onDocumentLoaded: (payload) => {
-        eventBus.emit('desktop-document-loaded', payload);
-      },
-      setMessage: (message) => {
-        sbMessage().textContent = message;
-      },
+      onDocumentLoaded: (payload) => { eventBus.emit('desktop-document-loaded', payload); },
+      setMessage: (message) => { sbMessage().textContent = message; },
     });
 
-    // 눈금자 초기화
     ruler = new Ruler(
       document.getElementById('h-ruler') as HTMLCanvasElement,
       document.getElementById('v-ruler') as HTMLCanvasElement,
@@ -148,6 +229,7 @@ async function initialize(): Promise<void> {
       canvasView.getVirtualScroll(),
       canvasView.getViewportManager(),
     );
+    wireRulerCommit(ruler);
 
     inputHandler = new InputHandler(
       container, wasm, eventBus,
@@ -156,157 +238,55 @@ async function initialize(): Promise<void> {
     );
     inputHandler.setEditMode(commandRuntime.getEditMode());
 
-    ruler.onCommitPin = (commit) => {
-      if (!inputHandler) return;
-      if (commit.kind === 'paraProps') {
-        inputHandler.applyParaPropsAtCursor(commit.props);
-        return;
-      }
-      inputHandler.executeOperation({
-        kind: 'snapshot',
-        operationType: 'pageMargin',
-        operation: (w) => {
-          w.setPageMargin(commit.pageIdx, commit.marginKind, commit.hwpunit);
-          return inputHandler!.getCursorPosition();
-        },
-      });
-    };
-
     toolbar = new Toolbar(document.getElementById('style-bar')!, wasm, eventBus, dispatcher);
     initStyleToolbarOverflow(document.getElementById('style-bar'));
     toolbar.setEnabled(false);
 
-    // InputHandler에 커맨드 디스패처 및 컨텍스트 메뉴 주입
     const tableObjectRenderer = new TableObjectRenderer(container, canvasView.getVirtualScroll());
     const tableResizeRenderer = new TableResizeRenderer(container, canvasView.getVirtualScroll());
     const pictureObjectRenderer = new TableObjectRenderer(container, canvasView.getVirtualScroll(), true);
-    const isMobileTouchUi = desktopPlatform === 'android'
-      || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches));
-    const hasTouchInput = isMobileTouchUi
-      || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
-    let lastPointerType = isMobileTouchUi ? 'touch' : 'mouse';
-    if (isMobileTouchUi) {
-      document.addEventListener(
-        'pointerdown',
-        (event) => {
-          lastPointerType = (event as PointerEvent).pointerType || lastPointerType;
-        },
-        true,
-      );
-      const touchHitOptions = { shouldExpand: () => lastPointerType !== 'mouse' };
-      enhanceRendererTouchTargets(tableObjectRenderer as never, tableResizeRenderer as never, touchHitOptions);
-      enhanceRendererTouchTargets(pictureObjectRenderer as never, undefined, touchHitOptions);
-    }
-
     inputHandler.setDispatcher(dispatcher);
     inputHandler.setContextMenu(new ContextMenu(dispatcher, registry));
     inputHandler.setCommandPalette(new CommandPalette(registry, dispatcher));
-    inputHandler.setCellSelectionRenderer(
-      new CellSelectionRenderer(container, canvasView.getVirtualScroll()),
-    );
+    inputHandler.setCellSelectionRenderer(new CellSelectionRenderer(container, canvasView.getVirtualScroll()));
     inputHandler.setTableObjectRenderer(tableObjectRenderer);
     inputHandler.setTableResizeRenderer(tableResizeRenderer);
     inputHandler.setPictureObjectRenderer(pictureObjectRenderer);
 
     enhanceCustomSelects(document);
-
     new MenuBar(document.getElementById('menu-bar')!, eventBus, dispatcher, registry);
     installNonEditorContextMenuGuards(document);
     installEditorFocusGuard({
       getInputHandler: () => inputHandler as unknown as EditorFocusInputHandler | null,
     });
 
-    // 툴바 내 data-cmd 버튼 클릭 → 커맨드 디스패치
-    document.querySelectorAll('.tb-btn[data-cmd]').forEach(btn => {
-      btn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        const cmd = (btn as HTMLElement).dataset.cmd;
-        if (cmd) dispatcher.dispatch(cmd, { anchorEl: btn as HTMLElement });
-      });
-    });
-
-    // 스플릿 버튼 드롭다운 메뉴
-    document.querySelectorAll('.tb-split').forEach(split => {
-      const arrow = split.querySelector('.tb-split-arrow');
-      if (arrow) {
-        arrow.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          closeToolbarSplitMenus(document, split);
-          setToolbarSplitOpen(split, !split.classList.contains('open'));
-        });
-      }
-      split.querySelectorAll('.tb-split-item[data-cmd]').forEach(item => {
-        item.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          setToolbarSplitOpen(split, false);
-          const cmd = (item as HTMLElement).dataset.cmd;
-          if (cmd) dispatcher.dispatch(cmd, { anchorEl: item as HTMLElement });
-        });
-      });
-    });
-    // 외부 클릭 시 스플릿 메뉴 닫기
-    document.addEventListener('mousedown', () => {
-      closeToolbarSplitMenus(document);
-    });
-
+    setupToolbarButtons(dispatcher);
     setupFileInput();
-    setupZoomControls();
-    if (isMobileTouchUi) {
-      mobileTouchToolbar = new MobileTouchToolbar({
-        host: document.getElementById('editor-area') ?? container,
-        hasDocument: () => wasm.pageCount > 0,
-        dispatchCommand: (cmdId) => {
-          dispatcher.dispatch(cmdId);
-        },
-        openContextMenuAtSelection: () => {
-          const rect = container.getBoundingClientRect();
-          const cx = Math.round(rect.left + rect.width / 2);
-          const cy = Math.round(rect.top + Math.min(220, rect.height / 3));
-          const ctxEvent = new MouseEvent('contextmenu', {
-            bubbles: true,
-            cancelable: true,
-            clientX: cx,
-            clientY: cy,
-            button: 2,
-          }) as MouseEvent & { __hopAllowContextMenu?: boolean };
-          ctxEvent.__hopAllowContextMenu = true;
-          container.dispatchEvent(ctxEvent);
-        },
-      });
-      installMobileViewportSupport({
-        container,
-        menuBar: document.getElementById('menu-bar'),
-        getPageCount: () => wasm.pageCount,
-        getFirstPageWidth: () => {
-          if (wasm.pageCount <= 0) return null;
-          try {
-            return wasm.getPageInfo(0).width;
-          } catch {
-            return null;
-          }
-        },
-        getZoom: () => canvasView?.getViewportManager().getZoom() ?? 1.0,
-        setZoom: (zoom, anchor) => {
-          canvasView?.getViewportManager().setZoom(zoom, anchor);
-        },
-        onVirtualKeyboardShown: () => {
-          if (inputHandler?.isActive()) {
-            // skipScroll = false so the active caret scrolls above the virtual keyboard.
-            (inputHandler as unknown as TouchAdapterInputHandlerLike).updateCaret?.(false);
-          }
-        },
-      });
-    }
-    if (hasTouchInput) {
-      installMobileTouchAdapter({
-        container,
-        getInputHandler: () => inputHandler as unknown as TouchAdapterInputHandlerLike | null,
-        isDragSelectModeEnabled: () => mobileTouchToolbar?.isDragSelectMode() ?? false,
-      });
-    }
-    setupEventListeners();
-    setupGlobalShortcuts();
+    setupZoomControls({
+      canvasView,
+      dispatcher,
+      getPageCount: () => wasm.pageCount,
+      getDesktopPlatform: () => desktopPlatform,
+      isTauriRuntime,
+      sbZoomVal,
+    });
+    wireTouchAndMobileSupport(container, tableObjectRenderer, tableResizeRenderer, pictureObjectRenderer);
+    setupStatusBarAndEditorEvents({
+      wasm: wasm as unknown as DirtyAwareBridge,
+      eventBus,
+      documentState,
+      getTotalSections: () => totalSections,
+      sbMessage,
+      sbPage,
+      sbSection,
+      sbZoomVal,
+    });
+    setupGlobalShortcuts({
+      isEditorActive: () => Boolean(inputHandler?.isActive()),
+      getDesktopPlatform: () => desktopPlatform,
+      dispatcher,
+    });
+
     const updateNotice = tauriRuntime && desktopPlatform !== 'android'
       ? new UpdateNotice(updateNoticeActions(wasm))
       : null;
@@ -314,12 +294,8 @@ async function initialize(): Promise<void> {
       bridge: wasm,
       dispatcher,
       eventBus,
-      setMessage: (message) => {
-        sbMessage().textContent = message;
-      },
-      onUpdateState: (state) => {
-        updateNotice?.setState(state);
-      },
+      setMessage: (message) => { sbMessage().textContent = message; },
+      onUpdateState: (state) => { updateNotice?.setState(state); },
     }).catch((error) => {
       console.error('[main] desktop event setup failed:', error);
     }).finally(() => {
@@ -327,7 +303,6 @@ async function initialize(): Promise<void> {
       mobileTouchToolbar?.refreshVisibility();
     });
 
-    // E2E 테스트용 전역 노출 (개발 모드 전용)
     if (import.meta.env.DEV) {
       (window as any).__inputHandler = inputHandler;
       (window as any).__canvasView = canvasView;
@@ -342,68 +317,14 @@ function updateNoticeActions(bridge: unknown): UpdateNoticeActions {
   const desktop = bridge as Partial<
     Pick<DesktopBridgeApi, 'startUpdateInstall' | 'restartToApplyUpdate'>
   >;
-
   return {
-    startUpdateInstall: desktop.startUpdateInstall
-      ? () => desktop.startUpdateInstall!()
-      : undefined,
-    restartToApplyUpdate: desktop.restartToApplyUpdate
-      ? () => desktop.restartToApplyUpdate!()
-      : undefined,
+    startUpdateInstall: desktop.startUpdateInstall ? () => desktop.startUpdateInstall!() : undefined,
+    restartToApplyUpdate: desktop.restartToApplyUpdate ? () => desktop.restartToApplyUpdate!() : undefined,
   };
-}
-
-/**
- * 전역 단축키 핸들러 — InputHandler.active 여부와 무관하게 동작해야 하는 단축키.
- * 예: 문서 미로드 상태에서도 Alt+N(새 문서), Ctrl+O(열기) 등.
- */
-function setupGlobalShortcuts(): void {
-  document.addEventListener('keydown', (e) => {
-    // input/textarea 등 편집 가능 요소 내부에서는 무시
-    const target = e.target as HTMLElement;
-    if (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement ||
-      target instanceof HTMLSelectElement ||
-      target.isContentEditable
-    ) {
-      return;
-    }
-    // InputHandler가 활성 상태이면 자체 처리에 맡김
-    if (inputHandler?.isActive()) return;
-
-    const primaryModifier = hasPrimaryModifier(e, desktopPlatform);
-
-    // Alt+N / Alt+ㅜ → 새 문서 (문서 미로드 상태에서도 동작)
-    if (e.altKey && !primaryModifier && !e.shiftKey) {
-      if (e.key === 'n' || e.key === 'N' || e.key === 'ㅜ') {
-        e.preventDefault();
-        dispatcher.dispatch('file:new-doc');
-        return;
-      }
-    }
-
-    if (primaryModifier) {
-      let commandId: string | null = null;
-      const key = e.key.toLowerCase();
-      if (e.shiftKey && !e.altKey && key === 'n') commandId = 'file:new-window';
-      else if (!e.shiftKey && e.altKey && key === 'o') commandId = 'file:open-recent';
-      else if (!e.shiftKey && !e.altKey && key === 'o') commandId = 'file:open';
-      else if (!e.shiftKey && !e.altKey && key === 's') commandId = 'file:save';
-      else if (e.shiftKey && !e.altKey && key === 's') commandId = 'file:save-as';
-      else if (!e.shiftKey && !e.altKey && key === 'p') commandId = 'file:print';
-
-      if (commandId) {
-        e.preventDefault();
-        dispatcher.dispatch(commandId);
-      }
-    }
-  }, false);
 }
 
 function setupFileInput(): void {
   const fileInput = document.getElementById('file-input') as HTMLInputElement;
-
   fileInput.addEventListener('change', async (e) => {
     const input = e.target as HTMLInputElement;
     const skipUnsavedGuard = input.dataset.skipUnsavedGuard === 'true';
@@ -419,20 +340,15 @@ function setupFileInput(): void {
     fileInput.value = '';
   });
 
-  // 문서 전체에서 브라우저 기본 드롭 동작 방지 (파일 열기/다운로드 방지)
   document.addEventListener('dragover', (e) => e.preventDefault());
   document.addEventListener('drop', (e) => e.preventDefault());
 
-  // 드래그 앤 드롭 지원 (scroll-container 영역)
   const container = document.getElementById('scroll-container')!;
   container.addEventListener('dragover', (e) => {
     e.preventDefault();
-    if (isTauriRuntime()) return;
-    container.classList.add('drag-over');
+    if (!isTauriRuntime()) container.classList.add('drag-over');
   });
-  container.addEventListener('dragleave', () => {
-    container.classList.remove('drag-over');
-  });
+  container.addEventListener('dragleave', () => { container.classList.remove('drag-over'); });
   container.addEventListener('drop', async (e) => {
     e.preventDefault();
     container.classList.remove('drag-over');
@@ -447,185 +363,7 @@ function setupFileInput(): void {
   });
 }
 
-function setupZoomControls(): void {
-  if (!canvasView) return;
-  const vm = canvasView.getViewportManager();
-  const applyIncrementalZoom = (direction: 1 | -1) => {
-    vm.setZoom(vm.getZoom() + ZOOM_STEP * direction);
-  };
-
-  if (isTauriRuntime() && desktopPlatform === 'windows') {
-    document.addEventListener(
-      'wheel',
-      (e) => {
-        if (!e.ctrlKey && !e.metaKey) return;
-
-        // On Windows WebView2, enabling pinch zoom support can also reopen page zoom.
-        // Capture and reroute modified wheel gestures to document zoom before the
-        // embedded browser consumes them as native page scaling.
-        e.preventDefault();
-        e.stopPropagation();
-
-        if (wasm.pageCount === 0) return;
-        applyIncrementalZoom(e.deltaY < 0 ? 1 : -1);
-      },
-      { capture: true, passive: false },
-    );
-  }
-
-  document.getElementById('sb-zoom-in')!.addEventListener('click', () => {
-    applyIncrementalZoom(1);
-  });
-  document.getElementById('sb-zoom-out')!.addEventListener('click', () => {
-    applyIncrementalZoom(-1);
-  });
-
-  // 현재 쪽 배치를 반영하는 upstream 맞춤 계산을 메뉴와 공유한다.
-  document.getElementById('sb-zoom-fit-width')!.addEventListener('click', () => {
-    dispatcher.dispatch('view:zoom-fit-width');
-  });
-  document.getElementById('sb-zoom-fit')!.addEventListener('click', () => {
-    dispatcher.dispatch('view:zoom-fit-page');
-  });
-
-  // 배율과 쪽 배치는 upstream의 같은 대화상자에서 변경한다.
-  sbZoomVal().addEventListener('click', () => dispatcher.dispatch('view:zoom-dialog'));
-
-  document.addEventListener('keydown', (e) => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    if (e.key === '=' || e.key === '+') {
-      e.preventDefault();
-      applyIncrementalZoom(1);
-    } else if (e.key === '-') {
-      e.preventDefault();
-      applyIncrementalZoom(-1);
-    } else if (e.key === '0') {
-      e.preventDefault();
-      vm.setZoom(1.0);
-    }
-  });
-}
-
-let totalSections = 1;
-
-function setupEventListeners(): void {
-  const notifyDocumentEdited = (reason: unknown, fallback: string) => {
-    const bridge = wasm as DirtyAwareBridge;
-    const wasDirty = bridge.hasUnsavedChanges?.() ?? false;
-    bridge.markDocumentDirty?.();
-    if (!wasDirty && bridge.hasUnsavedChanges?.()) {
-      sbMessage().textContent = t('hop.status.modified');
-    }
-    documentState.markDirty(typeof reason === 'string' ? reason : fallback);
-  };
-
-  eventBus.on('document-changed', (reason) => {
-    notifyDocumentEdited(reason, 'document-changed');
-  });
-
-  eventBus.on('document-mutated', (reason) => {
-    notifyDocumentEdited(reason, 'document-mutated');
-  });
-
-  eventBus.on('document-dirty-changed', (payload) => {
-    const dirty = typeof payload === 'object' && payload !== null && 'dirty' in payload
-      ? Boolean((payload as { dirty: unknown }).dirty)
-      : documentState.isDirty();
-    if (!dirty) {
-      eventBus.emit('command-state-changed');
-      return;
-    }
-    const bridge = wasm as DirtyAwareBridge;
-    if (!bridge.hasUnsavedChanges?.()) {
-      bridge.markDocumentDirty?.();
-      if (bridge.hasUnsavedChanges?.()) {
-        sbMessage().textContent = t('hop.status.modified');
-      }
-    }
-    eventBus.emit('command-state-changed');
-  });
-
-  eventBus.on('current-page-changed', (page, _total) => {
-    const pageIdx = page as number;
-    sbPage().textContent = t('ui.sbPage.text', { p1: pageIdx + 1, p2: String(_total) });
-
-    // 구역 정보: 현재 페이지의 sectionIndex로 갱신
-    if (wasm.pageCount > 0) {
-      try {
-        const pageInfo = wasm.getPageInfo(pageIdx);
-        sbSection().textContent = t('ui.sbSection.text', { p1: pageInfo.sectionIndex + 1, p2: totalSections });
-      } catch { /* 무시 */ }
-    }
-  });
-
-  eventBus.on('zoom-level-display', (zoom) => {
-    sbZoomVal().textContent = `${Math.round((zoom as number) * 100)}%`;
-  });
-
-  // 삽입/수정 모드 토글
-  eventBus.on('insert-mode-changed', (insertMode) => {
-    document.getElementById('sb-mode')!.textContent = (insertMode as boolean) ? t('ui.sbMode.label') : t('ui.sbMode.label.overwrite');
-  });
-
-  // 필드 정보 표시
-  const sbField = document.getElementById('sb-field');
-  eventBus.on('field-info-changed', (info) => {
-    if (!sbField) return;
-    const fi = info as { fieldId: number; fieldType: string; guideName?: string } | null;
-    if (fi) {
-      const label = fi.guideName || `#${fi.fieldId}`;
-      sbField.textContent = t('hop.status.field', { label });
-      sbField.style.display = '';
-    } else {
-      sbField.textContent = '';
-      sbField.style.display = 'none';
-    }
-  });
-
-  // 개체 선택 시 회전/대칭 버튼 그룹 표시/숨김
-  const rotateGroup = document.querySelector('.tb-rotate-group') as HTMLElement | null;
-  if (rotateGroup) {
-    eventBus.on('picture-object-selection-changed', (selected) => {
-      rotateGroup.style.display = (selected as boolean) ? '' : 'none';
-    });
-  }
-
-  // 머리말/꼬리말 편집 모드 시 도구상자 전환 + 본문 dimming
-  const hfGroup = document.querySelector('.tb-headerfooter-group') as HTMLElement | null;
-  const hfLabel = hfGroup?.querySelector('.tb-hf-label') as HTMLElement | null;
-  const defaultTbGroups = document.querySelectorAll('#icon-toolbar > .tb-group:not(.tb-headerfooter-group):not(.tb-rotate-group), #icon-toolbar > .tb-sep');
-  const scrollContainer = document.getElementById('scroll-container');
-  const styleBar = document.getElementById('style-bar');
-
-  eventBus.on('headerFooterModeChanged', (mode) => {
-    const isActive = (mode as string) !== 'none';
-    // 도구상자 전환
-    if (hfGroup) {
-      hfGroup.style.display = isActive ? '' : 'none';
-    }
-    if (hfLabel) {
-      hfLabel.textContent = (mode as string) === 'header' ? t('hop.hf.header') : (mode as string) === 'footer' ? t('hop.hf.footer') : '';
-    }
-    defaultTbGroups.forEach((el) => {
-      (el as HTMLElement).style.display = isActive ? 'none' : '';
-    });
-    // 서식 도구 모음은 머리말/꼬리말 편집 시에도 유지 (문단/글자 모양 설정 필요)
-    // 본문 dimming
-    if (scrollContainer) {
-      if (isActive) {
-        scrollContainer.classList.add('hf-editing');
-      } else {
-        scrollContainer.classList.remove('hf-editing');
-      }
-    }
-  });
-}
-
-/** 문서 초기화 공통 시퀀스 (loadFile, createNewDocument 양쪽에서 사용) */
-async function initializeDocument(
-  docInfo: DocumentInfo,
-  displayName: string,
-): Promise<void> {
+async function initializeDocument(docInfo: DocumentInfo, displayName: string): Promise<void> {
   const msg = sbMessage();
   try {
     eventBus.emit('document-swapped');
@@ -645,13 +383,11 @@ async function initializeDocument(
       ? canvasView?.getViewportManager().getZoom()
       : undefined;
     await canvasView?.loadDocument();
-    // Upstream's narrow-window auto-fit is for mobile; desktop keeps the chosen zoom.
     if (desktopZoom !== undefined) canvasView?.getViewportManager().setZoom(desktopZoom);
     toolbar?.setEnabled(true);
     toolbar?.initFontDropdown(docInfo.fontsUsed);
     toolbar?.initStyleDropdown();
     inputHandler?.activateWithCaretPosition();
-
     documentState.markClean('document-initialized');
   } catch (error) {
     console.error('[initDoc] 오류:', error);
@@ -663,8 +399,6 @@ async function canReplaceCurrentDocument(skipUnsavedGuard?: boolean): Promise<bo
   return skipUnsavedGuard === true || await confirmSaveBeforeReplacingDocument(commandServices);
 }
 
-let documentReplacementPending = false;
-
 async function loadFile(file: File, options: { skipUnsavedGuard?: boolean } = {}): Promise<void> {
   if (documentReplacementPending) return;
   documentReplacementPending = true;
@@ -672,7 +406,6 @@ async function loadFile(file: File, options: { skipUnsavedGuard?: boolean } = {}
   const previousMessage = msg.textContent;
   try {
     if (!await canReplaceCurrentDocument(options.skipUnsavedGuard)) return;
-
     msg.textContent = t('hop.status.loadingFile');
     const startTime = performance.now();
     const data = new Uint8Array(await file.arrayBuffer());
@@ -690,7 +423,6 @@ async function loadFile(file: File, options: { skipUnsavedGuard?: boolean } = {}
     const errMsg = t('hop.status.fileLoadFailed', { error: String(error) });
     msg.textContent = errMsg;
     console.error('[main] 파일 로드 실패:', error);
-    // 모바일에서 상태 메시지가 숨겨질 수 있으므로 alert으로도 표시
     if (window.innerWidth < 768) alert(errMsg);
   } finally {
     documentReplacementPending = false;
@@ -701,26 +433,31 @@ async function createNewDocument(): Promise<void> {
   if (documentReplacementPending) return;
   documentReplacementPending = true;
   const msg = sbMessage();
+  const previousMessage = msg.textContent;
+  let completed = false;
   try {
     msg.textContent = t('hop.status.creatingDocument');
     const payload = await createDesktopDocument(wasm);
     if (payload) {
       await initializeDocument(payload.docInfo, payload.message);
+      completed = true;
       return;
     }
     if (isTauriRuntime() || !await canReplaceCurrentDocument()) return;
 
     const docInfo = wasm.createNewDocument();
     await initializeDocument(docInfo, t('ui.sbMessage.newDocPages', { p1: docInfo.pageCount }));
+    completed = true;
   } catch (error) {
+    completed = true;
     msg.textContent = t('hop.status.createDocumentFailed', { error: String(error) });
     console.error('[main] 새 문서 생성 실패:', error);
   } finally {
+    if (!completed) msg.textContent = previousMessage;
     documentReplacementPending = false;
   }
 }
 
-// 커맨드에서 새 문서 생성 호출
 eventBus.on('create-new-document', () => { createNewDocument(); });
 eventBus.on('desktop-document-loaded', (payload) => {
   const p = payload as { docInfo: DocumentInfo; message: string };
@@ -728,7 +465,7 @@ eventBus.on('desktop-document-loaded', (payload) => {
 });
 eventBus.on('desktop-document-saved', (payload) => {
   const saved = payload as { dirty?: boolean } | undefined;
-  const bridge = wasm as DirtyAwareBridge;
+  const bridge = wasm as unknown as DirtyAwareBridge;
   if (saved?.dirty || bridge.hasUnsavedChanges?.()) {
     documentState.markDirty('edited-during-save');
     sbMessage().textContent = t('hop.status.modified');
@@ -737,13 +474,7 @@ eventBus.on('desktop-document-saved', (payload) => {
   documentState.markClean('save');
   sbMessage().textContent = t('hop.status.saved');
 });
-eventBus.on('desktop-status', (message) => {
-  sbMessage().textContent = String(message);
-});
-
-// 수식 더블클릭 → 수식 편집 대화상자
-eventBus.on('equation-edit-request', () => {
-  dispatcher.dispatch('insert:equation-edit');
-});
+eventBus.on('desktop-status', (message) => { sbMessage().textContent = String(message); });
+eventBus.on('equation-edit-request', () => { dispatcher.dispatch('insert:equation-edit'); });
 
 initialize();

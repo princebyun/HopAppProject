@@ -50,14 +50,29 @@ export async function waitForHttp(url, timeoutMs = 20000) {
   throw new Error(`Timed out waiting for HTTP server at ${url}`);
 }
 
+async function stopChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  const timer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+    }
+  }, 3000);
+  timer.unref();
+  await exited;
+  clearTimeout(timer);
+}
+
 export async function startStudioDevServer(repoRoot) {
   const port = await findFreePort();
   const url = `http://127.0.0.1:${port}/`;
-  const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+  const studioDir = join(repoRoot, 'apps', 'studio-host');
+  const viteBin = join(studioDir, 'node_modules', 'vite', 'bin', 'vite.js');
   const child = spawn(
-    pnpmCmd,
-    ['--filter', '@golbin/hop-studio-host', 'exec', 'vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
-    { cwd: repoRoot, stdio: ['ignore', 'pipe', 'pipe'] },
+    process.execPath,
+    [viteBin, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+    { cwd: studioDir, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   let logs = '';
   child.stdout?.on('data', (chunk) => { logs += chunk.toString(); });
@@ -65,14 +80,13 @@ export async function startStudioDevServer(repoRoot) {
   try {
     await waitForHttp(url, 25000);
   } catch (error) {
-    child.kill('SIGTERM');
+    await stopChild(child);
     throw new Error(`${error.message}\n${logs}`);
   }
   return {
     url,
     close: async () => {
-      child.kill('SIGTERM');
-      await new Promise((resolve) => child.once('exit', resolve));
+      await stopChild(child);
     },
   };
 }
@@ -118,9 +132,12 @@ export async function launchCdpBrowser(chromePath) {
     session,
     close: async () => {
       session.close();
-      child.kill('SIGTERM');
-      await new Promise((resolve) => child.once('exit', resolve));
-      rmSync(userDataDir, { recursive: true, force: true });
+      await stopChild(child);
+      try {
+        rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        // Ignore transient Windows temp profile locks on shutdown.
+      }
     },
   };
 }

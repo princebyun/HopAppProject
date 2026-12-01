@@ -1,6 +1,6 @@
 import { fileCommands as upstreamFileCommands } from '@/upstream/commands';
 import type { CommandDef, CommandServices } from '@/upstream/commands';
-import type { DesktopBridgeApi } from '@/core/tauri-bridge';
+import { isDocumentOperationBusyError, type DesktopBridgeApi } from '@/core/tauri-bridge';
 import { openPrintDialog } from '@/ui/print-dialog';
 import { openRecentDocumentsDialog } from '@/ui/recent-documents-dialog';
 import { replaceUpstreamCommands } from '../replace-upstream-commands';
@@ -88,12 +88,22 @@ function withDesktopOverride(id: string, execute: CommandDef['execute']): Comman
   };
 }
 
+function readCurrentStatus(): string {
+  return typeof document !== 'undefined'
+    ? (document.getElementById('sb-message')?.textContent ?? '')
+    : '';
+}
+
 function emitStatus(services: CommandServices, message: string): void {
   services.eventBus.emit('desktop-status', message);
 }
 
 function reportCommandError(services: CommandServices, action: string, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
+  if (isDocumentOperationBusyError(error)) {
+    emitStatus(services, message);
+    return;
+  }
   emitStatus(services, t('hop.status.actionFailed', { action, message }));
   alert(t('hop.status.actionFailedAlert', { action, message }));
 }
@@ -140,9 +150,11 @@ const desktopCommands = new Map<string, CommandDef>([
         return;
       }
 
+      const previousStatus = readCurrentStatus();
       emitStatus(services, t('hop.status.loadingFile'));
       const payload = await desktop.openDocumentByPath(selected.path);
       if (payload) services.eventBus.emit('desktop-document-loaded', payload);
+      else emitStatus(services, previousStatus);
     });
   })],
   ['file:clear-recent', withDesktopOverride('file:clear-recent', async (services) => {
@@ -159,11 +171,14 @@ const desktopCommands = new Map<string, CommandDef>([
     if (!desktop) return upstream('file:save').execute(services);
 
     await runDesktopAction(services, t('command.file.save.label'), async () => {
+      const previousStatus = readCurrentStatus();
       emitStatus(services, t('hop.status.saving'));
       const result = await desktop.saveDocumentFromCommand();
       if (result) {
         services.eventBus.emit('desktop-document-saved', result);
         emitStatus(services, result.dirty ? t('hop.status.modified') : t('hop.status.saved'));
+      } else {
+        emitStatus(services, previousStatus);
       }
     });
   })],
@@ -172,11 +187,14 @@ const desktopCommands = new Map<string, CommandDef>([
     if (!desktop) return upstream('file:save-as').execute(services);
 
     await runDesktopAction(services, t('command.file.saveAs.registryLabel'), async () => {
+      const previousStatus = readCurrentStatus();
       emitStatus(services, t('hop.status.savingAs'));
       const result = await desktop.saveDocumentAsFromCommand();
       if (result) {
         services.eventBus.emit('desktop-document-saved', result);
         emitStatus(services, result.dirty ? t('hop.status.modified') : t('hop.status.saved'));
+      } else {
+        emitStatus(services, previousStatus);
       }
     });
   })],
@@ -249,9 +267,11 @@ const hopOnlyCommands: CommandDef[] = [
       }
 
       await runDesktopAction(services, t('hop.menu.exportPdf'), async () => {
+        const previousStatus = readCurrentStatus();
         emitStatus(services, t('hop.status.exportingPdf'));
         const jobId = await desktop.exportPdfFromCommand();
         if (jobId) emitStatus(services, t('hop.status.exportedPdf'));
+        else emitStatus(services, previousStatus);
       });
     },
   },

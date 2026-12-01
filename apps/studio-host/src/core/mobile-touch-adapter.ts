@@ -8,6 +8,17 @@ import {
   type TouchAdapterInputHandlerLike,
 } from './mobile-touch-hit';
 import {
+  beginTouchGesture,
+  classifyPendingMove,
+  createTouchGestureState,
+  HOLD_DRAG_THRESHOLD_PX,
+  HOLD_SELECT_DELAY_MS,
+  isSelectionCollapsed,
+  recordTapAndCheckDoubleTap,
+  shouldSuppressTouchContextMenu,
+  updateTouchPoint,
+} from './mobile-touch-state';
+import {
   createFrameCoalescer,
   dispatchSyntheticMouse,
   installMobileUiTouchHelpers,
@@ -26,30 +37,21 @@ export interface MobileTouchAdapterOptions {
   onGestureComplete?(): void;
 }
 
-const SCROLL_SLOP_PX = 14;
-const HOLD_SELECT_DELAY_MS = 220;
-const DOUBLE_TAP_DELAY_MS = 320;
-const DOUBLE_TAP_DISTANCE_PX = 24;
+function vibrateBriefly(): void {
+  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+  try {
+    navigator.vibrate(15);
+  } catch {
+    // Ignore vibration permission errors.
+  }
+}
 
 export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): () => void {
   const { container, getInputHandler, isDragSelectModeEnabled, onGestureComplete } = options;
   const selectionHandles = createTouchSelectionHandles(container, getInputHandler);
   const disposeUiTouchHelpers = installMobileUiTouchHelpers();
-
-  type TouchMode = 'idle' | 'pending' | 'dragging' | 'scrolling';
-  let mode: TouchMode = 'idle';
-  let startX = 0;
-  let startY = 0;
-  let lastX = 0;
-  let lastY = 0;
-  let touchTarget: EventTarget = container;
-  let holdActivatedSelection = false;
-  let draggedAfterHold = false;
+  const state = createTouchGestureState(container);
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastTapTime = 0;
-  let lastTapX = 0;
-  let lastTapY = 0;
-  let lastTouchInteractionAt = 0;
   let savedOverflow = '';
 
   const clearTimers = (): void => {
@@ -60,16 +62,13 @@ export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): (
   };
 
   const lockContainerScroll = (): void => {
-    if (container.style) {
-      savedOverflow = container.style.overflow;
-      container.style.overflow = 'hidden';
-    }
+    if (!container.style) return;
+    savedOverflow = container.style.overflow;
+    container.style.overflow = 'hidden';
   };
 
   const unlockContainerScroll = (): void => {
-    if (container.style) {
-      container.style.overflow = savedOverflow;
-    }
+    if (container.style) container.style.overflow = savedOverflow;
   };
 
   const applyDragPointToInputHandler = (clientX: number, clientY: number): void => {
@@ -86,21 +85,32 @@ export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): (
   const dragMoveCoalescer = createFrameCoalescer(applyDragPointToInputHandler);
 
   const beginDragAtStartPoint = (activateHoldHighlight: boolean): void => {
-    mode = 'dragging';
+    state.mode = 'dragging';
     lockContainerScroll();
-    dispatchSyntheticMouse(touchTarget, 'mousedown', startX, startY, 0);
-    if (activateHoldHighlight) {
-      holdActivatedSelection = true;
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        try {
-          navigator.vibrate(15);
-        } catch {
-          // Ignore vibration permission errors.
-        }
-      }
-      expandInitialHoldSelection(getInputHandler());
-      selectionHandles.sync();
+    dispatchSyntheticMouse(state.touchTarget, 'mousedown', state.startX, state.startY, 0);
+    if (!activateHoldHighlight) return;
+    state.holdActivatedSelection = true;
+    vibrateBriefly();
+    expandInitialHoldSelection(getInputHandler());
+    selectionHandles.sync();
+  };
+
+  const finishDragGesture = (event: TouchEvent): void => {
+    dragMoveCoalescer.flush();
+    unlockContainerScroll();
+    if (event.cancelable) event.preventDefault();
+    const ih = getInputHandler();
+    if (state.holdActivatedSelection && !state.draggedAfterHold) {
+      ih?.stopTextSelectionDrag?.();
+      if (isSelectionCollapsed(ih)) expandInitialHoldSelection(ih);
+      ih?.updateCaret?.(true);
+      ih?.updateSelection?.();
+    } else {
+      dispatchSyntheticMouse(document, 'mouseup', state.lastX, state.lastY, 0);
     }
+    selectionHandles.sync();
+    state.mode = 'idle';
+    onGestureComplete?.();
   };
 
   // Suppress Android WebView's native long-press contextmenu during touch selection
@@ -109,147 +119,105 @@ export function installMobileTouchAdapter(options: MobileTouchAdapterOptions): (
     const allowed =
       (event as Event & { __hopAllowContextMenu?: boolean }).__hopAllowContextMenu === true;
     if (allowed) return;
-    if (mode !== 'idle' || Date.now() - lastTouchInteractionAt < 600) {
+    if (shouldSuppressTouchContextMenu(state, Date.now())) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
   };
 
   const onTouchStart = (event: TouchEvent): void => {
-    lastTouchInteractionAt = Date.now();
+    const now = Date.now();
+    state.lastTouchInteractionAt = now;
     const targetEl = event.target as HTMLElement | null;
     if (targetEl?.closest?.('.hop-sel-handle')) return;
 
     if (event.touches.length !== 1) {
       clearTimers();
       dragMoveCoalescer.flush();
-      if (mode === 'dragging') {
+      if (state.mode === 'dragging') {
         unlockContainerScroll();
-        dispatchSyntheticMouse(document, 'mouseup', lastX, lastY, 0);
+        dispatchSyntheticMouse(document, 'mouseup', state.lastX, state.lastY, 0);
       }
-      mode = 'idle';
+      state.mode = 'idle';
       return;
     }
 
     const touch = event.touches[0]!;
-    startX = touch.clientX;
-    startY = touch.clientY;
-    lastX = startX;
-    lastY = startY;
-    touchTarget = event.target ?? container;
-    holdActivatedSelection = false;
-    draggedAfterHold = false;
+    beginTouchGesture(state, touch.clientX, touch.clientY, event.target ?? container, now);
     clearTimers();
     dragMoveCoalescer.cancel();
+    dispatchSyntheticMouse(container, 'mousemove', state.startX, state.startY, 0);
 
-    dispatchSyntheticMouse(container, 'mousemove', startX, startY, 0);
-
-    const ih = getInputHandler();
-    if (
-      shouldStartImmediateTouchDrag(
-        ih,
-        container,
-        startX,
-        startY,
-        isDragSelectModeEnabled?.() ?? false,
-      )
-    ) {
+    const immediate = shouldStartImmediateTouchDrag(
+      getInputHandler(),
+      container,
+      state.startX,
+      state.startY,
+      isDragSelectModeEnabled?.() ?? false,
+    );
+    if (immediate) {
       beginDragAtStartPoint(false);
       return;
     }
 
-    mode = 'pending';
+    state.mode = 'pending';
     holdTimer = setTimeout(() => {
       holdTimer = null;
-      if (mode !== 'pending') return;
-      beginDragAtStartPoint(true);
+      if (state.mode === 'pending') beginDragAtStartPoint(true);
     }, HOLD_SELECT_DELAY_MS);
   };
 
   const onTouchMove = (event: TouchEvent): void => {
-    lastTouchInteractionAt = Date.now();
-    if (event.touches.length !== 1) return;
-    const touch = event.touches[0]!;
-    lastX = touch.clientX;
-    lastY = touch.clientY;
-
-    if (mode === 'dragging') {
-      if (event.cancelable) event.preventDefault();
-      if (Math.hypot(lastX - startX, lastY - startY) > 6) {
-        draggedAfterHold = true;
-      }
-      dragMoveCoalescer.schedule(lastX, lastY);
+    const now = Date.now();
+    if (event.touches.length !== 1) {
+      state.lastTouchInteractionAt = now;
       return;
     }
+    const touch = event.touches[0]!;
+    updateTouchPoint(state, touch.clientX, touch.clientY, now);
 
-    if (mode !== 'pending') return;
-    const dx = lastX - startX;
-    const dy = lastY - startY;
-    if (Math.hypot(dx, dy) <= SCROLL_SLOP_PX) return;
+    if (state.mode === 'dragging') {
+      if (event.cancelable) event.preventDefault();
+      if (Math.hypot(state.lastX - state.startX, state.lastY - state.startY) > HOLD_DRAG_THRESHOLD_PX) {
+        state.draggedAfterHold = true;
+      }
+      dragMoveCoalescer.schedule(state.lastX, state.lastY);
+      return;
+    }
+    if (state.mode !== 'pending') return;
+
+    const canHorizontalScroll = (container.scrollWidth ?? 0) > (container.clientWidth ?? 0) + 8;
+    const decision = classifyPendingMove(state, canHorizontalScroll);
+    if (decision === 'none') return;
 
     clearTimers();
-    const canHorizontalScroll =
-      (container.scrollWidth ?? 0) > (container.clientWidth ?? 0) + 8;
-    const isHorizontalTextSwipe = !canHorizontalScroll && Math.abs(dx) > Math.abs(dy) * 1.35;
-
-    if (isHorizontalTextSwipe) {
+    if (decision === 'horizontal-drag') {
       if (event.cancelable) event.preventDefault();
       beginDragAtStartPoint(false);
-      draggedAfterHold = true;
-      dragMoveCoalescer.schedule(lastX, lastY);
+      state.draggedAfterHold = true;
+      dragMoveCoalescer.schedule(state.lastX, state.lastY);
     } else {
-      mode = 'scrolling';
+      state.mode = 'scrolling';
       selectionHandles.clear();
     }
   };
 
   const onTouchEnd = (event: TouchEvent): void => {
-    lastTouchInteractionAt = Date.now();
+    const now = Date.now();
+    state.lastTouchInteractionAt = now;
     clearTimers();
-    if (mode === 'dragging') {
-      dragMoveCoalescer.flush();
-      unlockContainerScroll();
-      if (event.cancelable) event.preventDefault();
-      const ih = getInputHandler();
-      if (holdActivatedSelection && !draggedAfterHold) {
-        ih?.stopTextSelectionDrag?.();
-        const ordered = ih?.cursor?.getSelectionOrdered?.();
-        const isCollapsed =
-          !ordered ||
-          (ordered.start.sectionIndex === ordered.end.sectionIndex &&
-            ordered.start.paragraphIndex === ordered.end.paragraphIndex &&
-            ordered.start.charOffset === ordered.end.charOffset);
-        if (isCollapsed) {
-          expandInitialHoldSelection(ih);
-        }
-        ih?.updateCaret?.(true);
-        ih?.updateSelection?.();
-      } else {
-        dispatchSyntheticMouse(document, 'mouseup', lastX, lastY, 0);
-      }
-      selectionHandles.sync();
-      mode = 'idle';
-      onGestureComplete?.();
+    if (state.mode === 'dragging') {
+      finishDragGesture(event);
       return;
     }
-
-    if (mode === 'pending') {
-      const now = Date.now();
-      if (
-        now - lastTapTime <= DOUBLE_TAP_DELAY_MS &&
-        Math.hypot(lastX - lastTapX, lastY - lastTapY) <= DOUBLE_TAP_DISTANCE_PX
-      ) {
-        lastTapTime = 0;
-        dispatchSyntheticMouse(touchTarget, 'dblclick', lastX, lastY, 0);
-      } else {
-        lastTapTime = now;
-        lastTapX = lastX;
-        lastTapY = lastY;
+    if (state.mode === 'pending') {
+      if (recordTapAndCheckDoubleTap(state, now)) {
+        dispatchSyntheticMouse(state.touchTarget, 'dblclick', state.lastX, state.lastY, 0);
       }
       setTimeout(() => selectionHandles.sync(), 0);
       onGestureComplete?.();
     }
-    mode = 'idle';
+    state.mode = 'idle';
   };
 
   container.addEventListener('contextmenu', onContextMenuCapture, true);

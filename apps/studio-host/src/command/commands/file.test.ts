@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DocumentOperationBusyError } from '@/core/tauri-bridge';
 import { fileCommands } from './file';
 
 const upstreamOpen = vi.hoisted(() => vi.fn());
@@ -144,6 +145,46 @@ describe('file command desktop overrides', () => {
 
     expect(eventBus.emit).toHaveBeenCalledWith('desktop-status', '저장 실패: disk full');
     expect(globalThis.alert).toHaveBeenCalledWith('저장에 실패했습니다:\ndisk full');
+  });
+
+  it('reports busy save attempts through status without showing a failure alert', async () => {
+    const eventBus = { emit: vi.fn() };
+    const wasm = desktopBridge({
+      saveDocumentFromCommand: vi.fn().mockRejectedValue(new DocumentOperationBusyError()),
+    });
+
+    await command('file:save').execute(services({ wasm, eventBus }) as never);
+
+    expect(eventBus.emit).toHaveBeenLastCalledWith(
+      'desktop-status',
+      '다른 문서 작업이 진행 중입니다. 현재 작업을 완료하거나 취소하세요.',
+    );
+    expect(globalThis.alert).not.toHaveBeenCalled();
+  });
+
+  it('restores the previous status message when save, save-as, export-pdf, or recent open is canceled', async () => {
+    const eventBus = { emit: vi.fn() };
+    const wasm = desktopBridge({
+      saveDocumentFromCommand: vi.fn().mockResolvedValue(null),
+      saveDocumentAsFromCommand: vi.fn().mockResolvedValue(null),
+      exportPdfFromCommand: vi.fn().mockResolvedValue(null),
+      openDocumentByPath: vi.fn().mockResolvedValue(null),
+      listRecentDocuments: vi.fn().mockResolvedValue([{ path: '/tmp/a.hwp', fileName: 'a.hwp' }]),
+      clearRecentDocuments: vi.fn(),
+    });
+    openRecentDocumentsDialog.mockResolvedValue({ path: '/tmp/a.hwp', fileName: 'a.hwp' });
+
+    await command('file:save').execute(services({ wasm, eventBus }) as never);
+    expect(eventBus.emit).toHaveBeenLastCalledWith('desktop-status', 'ready');
+
+    await command('file:save-as').execute(services({ wasm, eventBus }) as never);
+    expect(eventBus.emit).toHaveBeenLastCalledWith('desktop-status', 'ready');
+
+    await command('file:export-pdf').execute(services({ wasm, eventBus }) as never);
+    expect(eventBus.emit).toHaveBeenLastCalledWith('desktop-status', 'ready');
+
+    await command('file:open-recent').execute(services({ wasm, eventBus }) as never);
+    expect(eventBus.emit).toHaveBeenLastCalledWith('desktop-status', 'ready');
   });
 
   it('routes save-as through the dedicated desktop operation', async () => {

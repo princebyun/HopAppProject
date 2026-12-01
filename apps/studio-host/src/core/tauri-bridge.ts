@@ -1,116 +1,48 @@
 import { WasmBridge } from '@/upstream/core';
-import type { DocumentInfo } from '@/upstream/core';
-import { remove, stat } from '@tauri-apps/plugin-fs';
+import { remove } from '@tauri-apps/plugin-fs';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { finiteFileSize, readFileInChunks, writeFileInChunks } from './chunked-fs';
+import { writeFileInChunks } from './chunked-fs';
 import { loadDocumentForOpen } from './document-open';
 import { detectDesktopPlatform } from './platform';
 import { t } from '../hop-i18n';
+import {
+  confirmExternalOverwrite,
+  confirmPlaintextSave,
+  promptUnsavedChangesDialog,
+  selectDesktopOpenPath,
+  selectDesktopSavePath,
+  showNativeErrorDialog,
+} from './tauri-bridge-dialogs';
+import {
+  DocumentOperationBusyError,
+  isDocumentOperationBusyError,
+  normalizedSourceFormat,
+  readFileWithFingerprint,
+  suggestedDocumentName,
+  withExtension,
+  type AndroidCreatedDocument,
+  type AndroidPickedDocument,
+  type DesktopBridgeApi,
+  type DesktopLoadPayload,
+  type DesktopSaveResult,
+  type DesktopUpdateState,
+  type DocumentFormat,
+  type ExternalModificationStatus,
+  type NativeOpenResult,
+  type RecentDocument,
+} from './tauri-bridge-types';
 
-type DocumentFormat = 'hwp' | 'hwpx';
-
-interface NativeOpenResult {
-  docId: string;
-  fileName: string;
-  sourcePath?: string | null;
-  format: DocumentFormat;
-  pageCount: number;
-  revision: number;
-  dirty: boolean;
-  warnings: unknown[];
-}
-
-interface SourceFingerprint {
-  len: number;
-  modifiedMillis: number;
-  contentHash: number;
-}
-
-interface ExternalModificationStatus {
-  changed: boolean;
-  sourcePath?: string | null;
-  reason?: string | null;
-}
-
-export type DesktopUpdateState =
-  | { status: 'idle' }
-  | {
-      status: 'available';
-      version: string;
-    }
-  | {
-      status: 'downloading';
-      version: string;
-      downloadedBytes: number;
-      totalBytes?: number | null;
-    }
-  | {
-      status: 'ready';
-      version: string;
-    }
-  | {
-      status: 'error';
-      version: string;
-      message: string;
-    };
-
-export interface DesktopSaveResult {
-  docId: string;
-  sourcePath?: string | null;
-  format: DocumentFormat;
-  revision: number;
-  dirty: boolean;
-  warnings: unknown[];
-}
-
-export interface RecentDocument {
-  path: string;
-  fileName: string;
-}
-
-export interface AndroidPickedDocument {
-  cachePath: string;
-  contentUri?: string | null;
-  fileName: string;
-  writable?: boolean;
-}
-
-interface AndroidCreatedDocument {
-  contentUri: string;
-  fileName: string;
-}
-
-export interface DesktopLoadPayload {
-  docInfo: DocumentInfo;
-  message: string;
-}
-
-export interface DesktopBridgeApi {
-  openDocumentFromDialog(): Promise<DesktopLoadPayload | null>;
-  openDocumentByPath(path: string): Promise<DesktopLoadPayload | null>;
-  openPickedAndroidDocument?(doc: AndroidPickedDocument): Promise<DesktopLoadPayload | null>;
-  takePendingOpenPaths(): Promise<string[]>;
-  takePendingAndroidOpenDocs?(): Promise<AndroidPickedDocument[]>;
-  createNewDocumentAsync(): Promise<DesktopLoadPayload | null>;
-  createNewWindow(): Promise<string>;
-  saveDocumentFromCommand(): Promise<DesktopSaveResult | null>;
-  saveDocumentAsFromCommand(): Promise<DesktopSaveResult | null>;
-  exportPdfFromCommand(): Promise<string | null>;
-  printCurrentWebview(): Promise<void>;
-  destroyCurrentWindow(): Promise<void>;
-  cancelAppQuit(): Promise<void>;
-  revealInFolder(): Promise<void>;
-  listRecentDocuments(): Promise<RecentDocument[]>;
-  clearRecentDocuments(): Promise<void>;
-  renderDocumentPreview(path: string): Promise<string>;
-  getUpdateState(): Promise<DesktopUpdateState>;
-  startUpdateInstall(): Promise<void>;
-  restartToApplyUpdate(): Promise<void>;
-  hasUnsavedChanges(): boolean;
-  markDocumentDirty(): void;
-  confirmWindowClose(): Promise<boolean>;
-}
+export {
+  DocumentOperationBusyError,
+  isDocumentOperationBusyError,
+  type AndroidPickedDocument,
+  type DesktopBridgeApi,
+  type DesktopLoadPayload,
+  type DesktopSaveResult,
+  type DesktopUpdateState,
+  type RecentDocument,
+};
 
 export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   private docId: string | null = null;
@@ -129,16 +61,10 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     return this.withDocumentOperation(async () => {
       if (this.isAndroid()) {
         const picked = await this.invoke<AndroidPickedDocument | null>('android_pick_document');
-        if (!picked) return null;
-        return this.openPickedAndroidDocumentInternal(picked);
+        return picked ? this.openPickedAndroidDocumentInternal(picked) : null;
       }
-      const { open } = await import('@tauri-apps/plugin-dialog');
-      const selected = await open({
-        multiple: false,
-        filters: [{ name: t('hop.save.filterHwpHwpx'), extensions: ['hwp', 'hwpx'] }],
-      });
-      if (!selected || Array.isArray(selected)) return null;
-      return this.openDocumentPath(selected);
+      const selected = await selectDesktopOpenPath();
+      return selected ? this.openDocumentPath(selected) : null;
     });
   }
 
@@ -159,61 +85,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   }
 
   async takePendingAndroidOpenDocs(): Promise<AndroidPickedDocument[]> {
-    if (!this.isAndroid()) return [];
-    return this.invoke<AndroidPickedDocument[]>('android_take_pending_open_docs');
-  }
-
-  private async openPickedAndroidDocumentInternal(
-    doc: AndroidPickedDocument,
-  ): Promise<DesktopLoadPayload | null> {
-    return this.openDocumentPath(doc.cachePath, {
-      displayName: doc.fileName,
-      contentUri: doc.contentUri ?? null,
-      writable: doc.writable ?? true,
-    });
-  }
-
-  private async openDocumentPath(
-    path: string,
-    androidMeta: { displayName?: string; contentUri?: string | null; writable?: boolean } = {},
-  ): Promise<DesktopLoadPayload | null> {
-    if (!(await this.confirmReadyForDocumentReplacement())) return null;
-
-    await this.invoke<void>('prepare_document_open', { path });
-    const { bytes, sourceFingerprint } = await this.readFileForOpen(path);
-    const result = await this.invoke<NativeOpenResult>('open_document_tracking', {
-      path,
-      sourceFingerprint,
-    });
-    const displayName = androidMeta.displayName || result.fileName;
-    const previousDocId = this.docId;
-    try {
-      const info = await loadDocumentForOpen(this, bytes, displayName);
-      if (!info) {
-        await this.closeNativeDocument(result.docId);
-        return null;
-      }
-      this.applyNativeOpenResult(
-        { ...result, fileName: displayName },
-        this.normalizedSourceFormat(super.getSourceFormat()),
-        androidMeta.contentUri ?? null,
-        androidMeta.writable ?? Boolean(androidMeta.contentUri),
-      );
-      if (this.isAndroid() && androidMeta.contentUri) {
-        await this.recordAndroidRecentDocument(androidMeta.contentUri, displayName);
-      } else {
-        await this.noteFinderRecentDocument(path);
-        await this.recordRecentDocument(path);
-      }
-      await this.closeReplacedDocument(previousDocId, result.docId);
-      return {
-        docInfo: info,
-        message: t('ui.sbMessage.filePages', { p1: displayName, p2: info.pageCount }),
-      };
-    } catch (error) {
-      await this.closeNativeDocument(result.docId);
-      throw error;
-    }
+    return this.isAndroid() ? this.invoke<AndroidPickedDocument[]>('android_take_pending_open_docs') : [];
   }
 
   async takePendingOpenPaths(): Promise<string[]> {
@@ -222,25 +94,6 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
 
   async createNewDocumentAsync(): Promise<DesktopLoadPayload | null> {
     return this.withDocumentOperation(() => this.createDocument());
-  }
-
-  private async createDocument(): Promise<DesktopLoadPayload | null> {
-    if (!(await this.confirmReadyForDocumentReplacement())) return null;
-
-    const result = await this.invoke<NativeOpenResult>('create_document');
-    const previousDocId = this.docId;
-    try {
-      const info = super.createNewDocument();
-      this.applyNativeOpenResult(result);
-      await this.closeReplacedDocument(previousDocId, result.docId);
-      return {
-        docInfo: info,
-        message: t('ui.sbMessage.filePages', { p1: result.fileName, p2: info.pageCount }),
-      };
-    } catch (error) {
-      await this.closeNativeDocument(result.docId);
-      throw error;
-    }
   }
 
   async createNewWindow(): Promise<string> {
@@ -255,91 +108,12 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     return this.withDocumentOperation(() => this.saveDocument());
   }
 
-  private async saveDocument(): Promise<DesktopSaveResult | null> {
-    const docId = this.ensureDocumentLoaded();
-    if (this.requiresPasswordForSave) {
-      throw new Error(t('hop.save.encryptedInPlace'));
-    }
-    if (this.isAndroid()) {
-      if (!this.androidContentUri || !this.androidContentWritable) {
-        return this.saveDocumentAs();
-      }
-      if (this.sourceFormat === 'hwpx') {
-        throw new Error(t('hop.save.hwpxInPlace'));
-      }
-      return this.saveAndroidHwpThroughStaging(
-        docId,
-        this.androidContentUri,
-        this.androidDisplayName || this.suggestedHwpName(),
-      );
-    }
-    if (!this.sourcePath) {
-      return this.saveDocumentAs();
-    }
-    if (this.sourceFormat === 'hwpx') {
-      throw new Error(t('hop.save.hwpxInPlace'));
-    }
-    return this.saveHwpThroughStaging(docId, null);
-  }
-
   async saveDocumentAsFromCommand(): Promise<DesktopSaveResult | null> {
     return this.withDocumentOperation(() => this.saveDocumentAs());
   }
 
-  private async saveDocumentAs(): Promise<DesktopSaveResult | null> {
-    const docId = this.ensureDocumentLoaded();
-    if (this.isAndroid()) {
-      const created = await this.invoke<AndroidCreatedDocument | null>('android_create_save_document', {
-        suggestedName: this.suggestedHwpName(),
-        mimeType: 'application/x-hwp',
-      });
-      if (!created) return null;
-      if (!(await this.confirmPlaintextSaveIfEncrypted())) return null;
-      const displayName = this.withExtension(created.fileName || this.suggestedHwpName(), 'hwp');
-      return this.saveAndroidHwpThroughStaging(docId, created.contentUri, displayName);
-    }
-    const targetPath = await this.selectSavePath(this.suggestedHwpName(), t('hop.save.filterHwp'), ['hwp']);
-    if (!targetPath) return null;
-    if (!(await this.confirmPlaintextSaveIfEncrypted())) return null;
-    return this.saveHwpThroughStaging(docId, this.withExtension(targetPath, 'hwp'));
-  }
-
   async exportPdfFromCommand(): Promise<string | null> {
     return this.withDocumentOperation(() => this.exportPdf());
-  }
-
-  private async exportPdf(): Promise<string | null> {
-    this.ensureDocumentLoaded();
-    if (this.isAndroid()) {
-      const created = await this.invoke<AndroidCreatedDocument | null>('android_create_save_document', {
-        suggestedName: this.suggestedPdfName(),
-        mimeType: 'application/pdf',
-      });
-      if (!created) return null;
-      return this.withStagedHwpFile(
-        () => this.invoke<string>('android_prepare_staged_hwp_pdf_export'),
-        (stagedPath) =>
-          this.invoke<string>('android_export_pdf_from_hwp_path', {
-            stagedPath,
-            targetContentUri: created.contentUri,
-            pageRange: null,
-            openAfter: true,
-          }),
-      );
-    }
-    const targetPath = await this.selectSavePath(this.suggestedPdfName(), t('hop.save.filterPdf'), ['pdf']);
-    if (!targetPath) return null;
-    const finalPath = this.withExtension(targetPath, 'pdf');
-    return this.withStagedHwpFile(
-      () => this.invoke<string>('prepare_staged_hwp_pdf_export', { targetPath: finalPath }),
-      (stagedPath) =>
-        this.invoke<string>('export_pdf_from_hwp_path', {
-          stagedPath,
-          targetPath: finalPath,
-          pageRange: null,
-          openAfter: true,
-        }),
-    );
   }
 
   async printCurrentWebview(): Promise<void> {
@@ -355,8 +129,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   }
 
   async revealInFolder(): Promise<void> {
-    if (!this.sourcePath) return;
-    await this.invoke<void>('reveal_in_folder', { path: this.sourcePath });
+    if (this.sourcePath) await this.invoke<void>('reveal_in_folder', { path: this.sourcePath });
   }
 
   async listRecentDocuments(): Promise<RecentDocument[]> {
@@ -395,15 +168,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     if (!wasDirty || this.saveInProgress) {
       this.syncNativeDirtyState(this.docId, this.editSequence);
     }
-    if (!wasDirty) {
-      this.updateDocumentTitle();
-    }
-  }
-
-  private syncNativeDirtyState(docId: string, editSequence: number): void {
-    void this.invoke<void>('mark_document_dirty', { docId, editSequence }).catch((error: unknown) => {
-      console.warn('[TauriBridge] native dirty state update failed:', error);
-    });
+    if (!wasDirty) this.updateDocumentTitle();
   }
 
   async confirmWindowClose(): Promise<boolean> {
@@ -415,62 +180,147 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     });
   }
 
-  // A password or native dialog can stay open while Finder/menu events arrive.
-  // Keep each document transaction exclusive; internal safety saves share its lock.
-  private async withDocumentOperation<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.documentOperationPending) {
-      throw new Error(t('hop.save.busy'));
+  private async openPickedAndroidDocumentInternal(
+    doc: AndroidPickedDocument,
+  ): Promise<DesktopLoadPayload | null> {
+    return this.openDocumentPath(doc.cachePath, {
+      displayName: doc.fileName,
+      contentUri: doc.contentUri ?? null,
+      writable: doc.writable ?? true,
+    });
+  }
+
+  private async openDocumentPath(
+    path: string,
+    androidMeta: { displayName?: string; contentUri?: string | null; writable?: boolean } = {},
+  ): Promise<DesktopLoadPayload | null> {
+    if (!(await this.confirmReadyForDocumentReplacement())) return null;
+
+    await this.invoke<void>('prepare_document_open', { path });
+    const { bytes, sourceFingerprint } = await readFileWithFingerprint(path);
+    const result = await this.invoke<NativeOpenResult>('open_document_tracking', {
+      path,
+      sourceFingerprint,
+    });
+    const displayName = androidMeta.displayName || result.fileName;
+    const previousDocId = this.docId;
+    try {
+      const info = await loadDocumentForOpen(this, bytes, displayName);
+      if (!info) {
+        await this.closeNativeDocument(result.docId);
+        return null;
+      }
+      this.applyNativeOpenResult(
+        { ...result, fileName: displayName },
+        normalizedSourceFormat(super.getSourceFormat()),
+        androidMeta.contentUri ?? null,
+        androidMeta.writable ?? Boolean(androidMeta.contentUri),
+      );
+      await this.recordOpenedDocument(path, displayName, androidMeta.contentUri ?? null);
+      await this.closeReplacedDocument(previousDocId, result.docId);
+      return {
+        docInfo: info,
+        message: t('ui.sbMessage.filePages', { p1: displayName, p2: info.pageCount }),
+      };
+    } catch (error) {
+      await this.closeNativeDocument(result.docId);
+      throw error;
     }
+  }
+
+  private async createDocument(): Promise<DesktopLoadPayload | null> {
+    if (!(await this.confirmReadyForDocumentReplacement())) return null;
+    const result = await this.invoke<NativeOpenResult>('create_document');
+    const previousDocId = this.docId;
+    try {
+      const info = super.createNewDocument();
+      this.applyNativeOpenResult(result);
+      await this.closeReplacedDocument(previousDocId, result.docId);
+      return {
+        docInfo: info,
+        message: t('ui.sbMessage.filePages', { p1: result.fileName, p2: info.pageCount }),
+      };
+    } catch (error) {
+      await this.closeNativeDocument(result.docId);
+      throw error;
+    }
+  }
+
+  private async saveDocument(): Promise<DesktopSaveResult | null> {
+    const docId = this.ensureDocumentLoaded();
+    if (this.requiresPasswordForSave) throw new Error(t('hop.save.encryptedInPlace'));
+    if (this.isAndroid()) {
+      if (!this.androidContentUri || !this.androidContentWritable) return this.saveDocumentAs();
+      if (this.sourceFormat === 'hwpx') throw new Error(t('hop.save.hwpxInPlace'));
+      const displayName = this.androidDisplayName || suggestedDocumentName(this.fileName, 'hwp');
+      return this.saveAndroidHwpThroughStaging(docId, this.androidContentUri, displayName);
+    }
+    if (!this.sourcePath) return this.saveDocumentAs();
+    if (this.sourceFormat === 'hwpx') throw new Error(t('hop.save.hwpxInPlace'));
+    return this.saveHwpThroughStaging(docId, null);
+  }
+
+  private async saveDocumentAs(): Promise<DesktopSaveResult | null> {
+    const docId = this.ensureDocumentLoaded();
+    const suggestedName = suggestedDocumentName(this.fileName, 'hwp');
+    if (this.isAndroid()) {
+      const created = await this.invoke<AndroidCreatedDocument | null>('android_create_save_document', {
+        suggestedName,
+        mimeType: 'application/x-hwp',
+      });
+      if (!created || !(await this.confirmPlaintextSaveIfEncrypted())) return null;
+      return this.saveAndroidHwpThroughStaging(
+        docId,
+        created.contentUri,
+        withExtension(created.fileName || suggestedName, 'hwp'),
+      );
+    }
+    const targetPath = await selectDesktopSavePath(suggestedName, t('hop.save.filterHwp'), ['hwp']);
+    if (!targetPath || !(await this.confirmPlaintextSaveIfEncrypted())) return null;
+    return this.saveHwpThroughStaging(docId, withExtension(targetPath, 'hwp'));
+  }
+
+  private async exportPdf(): Promise<string | null> {
+    this.ensureDocumentLoaded();
+    const suggestedPdf = suggestedDocumentName(this.fileName, 'pdf');
+    if (this.isAndroid()) {
+      const created = await this.invoke<AndroidCreatedDocument | null>('android_create_save_document', {
+        suggestedName: suggestedPdf,
+        mimeType: 'application/pdf',
+      });
+      if (!created) return null;
+      return this.withStagedHwpFile(
+        () => this.invoke<string>('android_prepare_staged_hwp_pdf_export'),
+        (stagedPath) => this.invoke<string>('android_export_pdf_from_hwp_path', {
+          stagedPath,
+          targetContentUri: created.contentUri,
+          pageRange: null,
+          openAfter: true,
+        }),
+      );
+    }
+    const targetPath = await selectDesktopSavePath(suggestedPdf, t('hop.save.filterPdf'), ['pdf']);
+    if (!targetPath) return null;
+    const finalPath = withExtension(targetPath, 'pdf');
+    return this.withStagedHwpFile(
+      () => this.invoke<string>('prepare_staged_hwp_pdf_export', { targetPath: finalPath }),
+      (stagedPath) => this.invoke<string>('export_pdf_from_hwp_path', {
+        stagedPath,
+        targetPath: finalPath,
+        pageRange: null,
+        openAfter: true,
+      }),
+    );
+  }
+
+  private async withDocumentOperation<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.documentOperationPending) throw new DocumentOperationBusyError();
     this.documentOperationPending = true;
     try {
       return await operation();
     } finally {
       this.documentOperationPending = false;
     }
-  }
-
-  private async invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-    return tauriInvoke<T>(command, args);
-  }
-
-  private async closeNativeDocument(docId: string): Promise<void> {
-    try {
-      await this.invoke<void>('close_document', { docId });
-    } catch (error) {
-      console.warn('[TauriBridge] native document cleanup failed:', error);
-    }
-  }
-
-  private async recordRecentDocument(path: string): Promise<void> {
-    await this.invoke<void>('record_recent_document', { path }).catch((error: unknown) => {
-      console.warn('[TauriBridge] recent document update failed:', error);
-    });
-  }
-
-  private async recordAndroidRecentDocument(contentUri: string, fileName: string): Promise<void> {
-    await this.invoke<void>('android_record_recent_document', {
-      path: contentUri,
-      fileName,
-      previewSvg: null,
-    }).catch((error: unknown) => {
-      console.warn('[TauriBridge] android recent document update failed:', error);
-    });
-  }
-
-  private isAndroid(): boolean {
-    return detectDesktopPlatform() === 'android';
-  }
-
-  private async confirmPlaintextSaveIfEncrypted(): Promise<boolean> {
-    if (!this.requiresPasswordForSave) return true;
-    const { message } = await import('@tauri-apps/plugin-dialog');
-    const saveWithoutPassword = t('dialog.saveAs.plaintextButton.text');
-    const choice = await message(t('hop.save.withoutPasswordPrompt'), {
-      title: saveWithoutPassword,
-      kind: 'warning',
-      buttons: { ok: saveWithoutPassword, cancel: t('hop.common.cancel') },
-    });
-    return choice === saveWithoutPassword || choice === 'Ok';
   }
 
   private async withStagedHwpFile<T>(
@@ -482,7 +332,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     if (trackSaveEdits) this.saveInProgress = true;
     try {
       const snapshotEditSequence = this.editSequence;
-      await this.writeCurrentHwpToPath(stagedPath);
+      await writeFileInChunks(stagedPath, super.exportHwp());
       return await commit(stagedPath, snapshotEditSequence);
     } finally {
       if (trackSaveEdits) this.saveInProgress = false;
@@ -514,49 +364,6 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     );
   }
 
-  private async noteFinderRecentDocument(path: string): Promise<void> {
-    await this.invoke<void>('note_finder_recent_document', { path }).catch((error: unknown) => {
-      console.warn('[TauriBridge] Finder recent document update failed:', error);
-    });
-  }
-
-  private async closeReplacedDocument(previousDocId: string | null, nextDocId: string): Promise<void> {
-    if (previousDocId && previousDocId !== nextDocId) {
-      await this.closeNativeDocument(previousDocId);
-    }
-  }
-
-  private async releaseCurrentNativeDocument(): Promise<void> {
-    if (this.docId) {
-      await this.closeNativeDocument(this.docId);
-    }
-    this.docId = null;
-    this.sourcePath = null;
-    this.androidContentUri = null;
-    this.androidDisplayName = null;
-    this.androidContentWritable = false;
-    this.dirty = false;
-    this.editSequence = 0;
-    this.updateDocumentTitle();
-  }
-
-  private ensureDocumentLoaded(): string {
-    if (!this.docId) throw new Error(t('hop.save.noDocument'));
-    return this.docId;
-  }
-
-  private async selectSavePath(
-    defaultPath: string,
-    filterName: string,
-    extensions: string[],
-  ): Promise<string | null> {
-    const { save } = await import('@tauri-apps/plugin-dialog');
-    return save({
-      defaultPath,
-      filters: [{ name: filterName, extensions }],
-    });
-  }
-
   private async saveHwpThroughStaging(
     docId: string,
     targetPath: string | null,
@@ -564,7 +371,11 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     const finalPath = targetPath ?? this.sourcePath;
     if (!finalPath) throw new Error(t('hop.save.needsPath'));
 
-    const allowExternalOverwrite = await this.confirmExternalOverwriteIfNeeded(docId, finalPath);
+    const status = await this.invoke<ExternalModificationStatus>('check_external_modification', {
+      docId,
+      targetPath: finalPath,
+    });
+    const allowExternalOverwrite = await confirmExternalOverwrite(status);
     if (allowExternalOverwrite === null) return null;
 
     return this.withStagedHwpFile(
@@ -587,149 +398,83 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     );
   }
 
-  private async confirmExternalOverwriteIfNeeded(
-    docId: string,
-    targetPath: string | null,
-  ): Promise<boolean | null> {
-    const effectivePath = targetPath ?? this.sourcePath;
-    const status = await this.invoke<ExternalModificationStatus>('check_external_modification', {
-      docId,
-      targetPath: effectivePath,
-    });
-    if (!status.changed) return false;
-
-    const { message } = await import('@tauri-apps/plugin-dialog');
-    const overwriteLabel = t('hop.save.overwrite');
-    const cancelLabel = t('hop.save.cancelSave');
-    const result = await message(
-      [
-        t('hop.save.externalChanged'),
-        status.sourcePath ? t('hop.save.externalFile', { path: status.sourcePath }) : '',
-        status.reason ?? '',
-        '',
-        t('hop.save.externalWarning'),
-      ].filter(Boolean).join('\n'),
-      {
-        title: t('hop.save.externalTitle'),
-        kind: 'warning',
-        buttons: {
-          yes: overwriteLabel,
-          no: cancelLabel,
-          cancel: t('hop.common.cancel'),
-        },
-      },
-    );
-
-    return result === overwriteLabel || result === 'Yes' ? true : null;
+  private async confirmPlaintextSaveIfEncrypted(): Promise<boolean> {
+    return !this.requiresPasswordForSave || confirmPlaintextSave();
   }
 
   private async confirmReadyForDocumentReplacement(): Promise<boolean> {
     if (!this.hasUnsavedChanges()) return true;
-
-    const decision = await this.promptUnsavedChanges();
+    const decision = await promptUnsavedChangesDialog(this.fileName);
     if (decision === 'cancel') return false;
     if (decision === 'discard') return true;
-
     try {
-      const result = await this.saveCurrentDocumentForSafety();
+      const result = this.sourceFormat === 'hwpx' || this.requiresPasswordForSave
+        ? await this.saveDocumentAs()
+        : await this.saveDocument();
       return result !== null && !this.hasUnsavedChanges();
     } catch (error) {
-      await this.showError(t('hop.save.failedTitle'), t('hop.save.failedBody', { error: String(error) }));
+      await showNativeErrorDialog(t('hop.save.failedTitle'), t('hop.save.failedBody', { error: String(error) }));
       return false;
     }
   }
 
-  private async saveCurrentDocumentForSafety(): Promise<DesktopSaveResult | null> {
-    if (this.sourceFormat === 'hwpx' || this.requiresPasswordForSave) {
-      return this.saveDocumentAs();
-    }
-    return this.saveDocument();
-  }
-
-  private async promptUnsavedChanges(): Promise<'save' | 'discard' | 'cancel'> {
-    const { message } = await import('@tauri-apps/plugin-dialog');
-    const saveLabel = t('command.file.save.label');
-    const discardLabel = t('dialog.unsavedChanges.discardBtn.text');
-    const result = await message(
-      t('hop.save.confirmPrompt', { name: this.fileName || t('hop.save.currentDocument') }),
-      {
-        title: t('dialog.unsavedChanges.title'),
-        kind: 'warning',
-        buttons: {
-          yes: saveLabel,
-          no: discardLabel,
-          cancel: t('hop.common.cancel'),
-        },
-      },
-    );
-
-    if (result === saveLabel || result === 'Yes') return 'save';
-    if (result === discardLabel || result === 'No') return 'discard';
-    return 'cancel';
-  }
-
-  private async showError(title: string, text: string): Promise<void> {
-    const { message } = await import('@tauri-apps/plugin-dialog');
-    await message(text, {
-      title,
-      kind: 'error',
-      buttons: { ok: t('hop.common.ok') },
+  private syncNativeDirtyState(docId: string, editSequence: number): void {
+    void this.invoke<void>('mark_document_dirty', { docId, editSequence }).catch((error: unknown) => {
+      console.warn('[TauriBridge] native dirty state update failed:', error);
     });
   }
 
-  private async writeCurrentHwpToPath(path: string): Promise<void> {
-    await writeFileInChunks(path, super.exportHwp());
+  private async invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+    return tauriInvoke<T>(command, args);
   }
 
-  private withExtension(path: string, extension: string): string {
-    const escaped = extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`\\.${escaped}$`, 'i').test(path) ? path : `${path}.${extension}`;
-  }
-
-  private async readFileForOpen(path: string): Promise<{
-    bytes: Uint8Array;
-    sourceFingerprint?: SourceFingerprint;
-  }> {
-    const before = await stat(path);
-    const { bytes, contentHash } = await readFileInChunks(path, finiteFileSize(before.size));
-    const after = await stat(path);
-    const beforeFingerprint = this.statFingerprint(before);
-    const afterFingerprint = this.statFingerprint(after);
-    if (
-      beforeFingerprint &&
-      afterFingerprint &&
-      (beforeFingerprint.len !== afterFingerprint.len ||
-        beforeFingerprint.modifiedMillis !== afterFingerprint.modifiedMillis)
-    ) {
-      throw new Error(t('hop.save.changedWhileReading'));
+  private async recordOpenedDocument(path: string, fileName: string, contentUri: string | null): Promise<void> {
+    if (this.isAndroid() && contentUri) {
+      await this.invoke<void>('android_record_recent_document', {
+        path: contentUri,
+        fileName,
+        previewSvg: null,
+      }).catch((error: unknown) => console.warn('[TauriBridge] android recent document update failed:', error));
+      return;
     }
-    return {
-      bytes,
-      sourceFingerprint: afterFingerprint
-        ? {
-            ...afterFingerprint,
-            contentHash,
-          }
-        : undefined,
-    };
+    await this.noteFinderRecentDocument(path);
+    await this.invoke<void>('record_recent_document', { path })
+      .catch((error: unknown) => console.warn('[TauriBridge] recent document update failed:', error));
   }
 
-  private statFingerprint(
-    info: Partial<{
-      size: number;
-      mtime: Date | null;
-    }>,
-  ): Pick<SourceFingerprint, 'len' | 'modifiedMillis'> | undefined {
-    const size = finiteFileSize(info.size);
-    const modifiedMillis = info.mtime instanceof Date ? info.mtime.getTime() : undefined;
-    if (size === undefined || modifiedMillis === undefined || !Number.isFinite(modifiedMillis)) {
-      return undefined;
-    }
-    return { len: size, modifiedMillis };
+  private async noteFinderRecentDocument(path: string): Promise<void> {
+    await this.invoke<void>('note_finder_recent_document', { path })
+      .catch((error: unknown) => console.warn('[TauriBridge] Finder recent document update failed:', error));
   }
 
-  private normalizedSourceFormat(value: string): DocumentFormat {
-    return value === 'hwpx' ? 'hwpx' : 'hwp';
+  private async closeNativeDocument(docId: string): Promise<void> {
+    await this.invoke<void>('close_document', { docId })
+      .catch((error: unknown) => console.warn('[TauriBridge] native document cleanup failed:', error));
+  }
+
+  private async closeReplacedDocument(previousDocId: string | null, nextDocId: string): Promise<void> {
+    if (previousDocId && previousDocId !== nextDocId) await this.closeNativeDocument(previousDocId);
+  }
+
+  private async releaseCurrentNativeDocument(): Promise<void> {
+    if (this.docId) await this.closeNativeDocument(this.docId);
+    this.docId = null;
+    this.sourcePath = null;
+    this.androidContentUri = null;
+    this.androidDisplayName = null;
+    this.androidContentWritable = false;
+    this.dirty = false;
+    this.editSequence = 0;
+    this.updateDocumentTitle();
+  }
+
+  private ensureDocumentLoaded(): string {
+    if (!this.docId) throw new Error(t('hop.save.noDocument'));
+    return this.docId;
+  }
+
+  private isAndroid(): boolean {
+    return detectDesktopPlatform() === 'android';
   }
 
   private applyNativeOpenResult(
@@ -757,8 +502,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     androidContentUri: string | null = null,
     androidDisplayName: string | null = null,
   ): void {
-    const editedDuringSave =
-      snapshotEditSequence !== undefined && this.editSequence > snapshotEditSequence;
+    const editedDuringSave = snapshotEditSequence !== undefined && this.editSequence > snapshotEditSequence;
     const nativeDirty = Boolean(result.dirty);
     const stillDirty = nativeDirty || editedDuringSave;
     result.dirty = stillDirty;
@@ -781,16 +525,6 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
       this.fileName = this.sourcePath.split(/[\\/]/).pop() || this.fileName;
     }
     this.updateDocumentTitle();
-  }
-
-  private suggestedHwpName(): string {
-    const name = this.fileName.replace(/\.(hwp|hwpx)$/i, '') || 'document';
-    return `${name}.hwp`;
-  }
-
-  private suggestedPdfName(): string {
-    const name = this.fileName.replace(/\.(hwp|hwpx)$/i, '') || 'document';
-    return `${name}.pdf`;
   }
 
   private updateDocumentTitle(): void {
