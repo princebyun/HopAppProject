@@ -191,6 +191,34 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
 
+### [2026-12-01] (ARM64 Linux) AVF VM `zRAM 4 GiB` 확장, `GEMINI.md` Gradle 데몬 정리 정책 반영 및 원격 동기화
+- **기준 커밋**: `d0c2e74` 동기화 → `3bff158`(`GEMINI.md`) + 이번 `docs/HANDOFF.md` 커밋으로 `origin/main` 반영 (앱 소스 무변경)
+- **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
+- **작업 환경**: Debian 13 (trixie) `aarch64` Linux (Android 16 AVF VM · 갤럭시 탭 S11 물리 RAM `12 GB`, AVF `6 GB`/`5.6 GiB` + `zRAM 4.0 GiB zstd`) / Antigravity
+- **완료된 작업**:
+  1. **갤럭시 탭 S11(12 GB) AVF 메모리 상한 확인 및 Linux VM `zRAM` 확장**:
+     - AVF `8 GB` 설정 시 Android 호스트 메모리 보호 정책으로 터미널 VM 부팅이 차단됨을 확인하고, 안정 최대치인 **AVF `6 GB` (`5.6 GiB`) + 삼성 RAM Plus `4~6 GB`** 유지로 확정
+     - 터미널 디스크 추가 점유(`0 MB`) 없이 APK 빌드 피크 안정성을 높이기 위해 `/etc/systemd/zram-generator.conf`를 `zram-size = ram / 4`(`1.4 GiB`) → **`zram-size = min(ram * 0.75, 4096)` (`4.0 GiB`, `zstd`)**로 변경 및 즉시 적용 확인
+  2. **로컬 빌드 메모리 관리 정책 보강 (`GEMINI.md`, 커밋 `3bff158`)**:
+     - `GEMINI.md` 4번 정리 절차에 `/home/droid/hop-build/apps/desktop/src-tauri/gen/android/gradlew --stop`을 추가해 빌드 완료 후 상주 중인 Gradle 데몬(RAM 약 `1.5~2 GB`)을 즉시 종료하도록 규칙 반영
+  3. **원격 최신화 (`origin/main` 동기화)**:
+     - Windows 작업 PC에서 푸시된 3건(`8f38115`, `2a841e8`, `d0c2e74`)을 `git pull --ff-only origin main`으로 충돌 없이 반영 후 `GEMINI.md` 커밋(`3bff158`) 푸시 완료
+- **검증 및 APK 상태**:
+  - 앱 소스 및 `third_party/rhwp` 무변경 (VM 메모리 최적화 및 `GEMINI.md`·`docs/HANDOFF.md`만 변경; `2a841e8` 기준 전체 테스트/린트 통과 상태 유지)
+  - VM 리소스 확인: `free -h` 물리 `5.6 GiB`(가용 `5.0 GiB`) + `zRAM 4.0 GiB`(`zstd`, 사용 `0 B`), `/home/droid/hop-build` `571 MB`, `/dev/root` 남은 용량 `52G` (`18%`)
+  - APK 현황: 최신 코드(`2a841e8`) 기준 Release APK는 Windows PC에서 빌드·검증 완료(`52.41 MB`, SHA-256 `e0831438…`, v2 서명 통과). 이 ARM64 Linux 로컬 `dist-apk/`의 기존 파일은 `d5c990f` 기준 빌드본(`cfca2a77…`)이므로 이 기기에서 최신 APK가 필요하면 `/home/droid/hop-build` 동기화 후 재빌드 필요
+  - 보안 점검: `git status --short`에 키스토어·비밀번호·APK·`.so`·`tauri.settings.gradle` 미포함 확인
+- **남은 이슈**:
+  - upstream(`third_party/rhwp`) 자체 제약: 더블클릭/더블탭 단어 선택 미지원, HWPX·암호 문서 원본 덮어쓰기 미지원(`다른 이름으로 저장`으로 `.hwp` 저장)
+  - `state.rs` Unix 전용 파일 권한 보존 테스트(`atomic_write_preserves_existing_unix_permissions`)는 Unix 환경에서만 실행됨
+  - iOS 네이티브 앱(`.ipa`)은 macOS(Xcode) 환경 부재로 보류 상태(`gen/apple` 미생성, iOS Swift 플러그인·`'ios'` 플랫폼 분기 미구현)
+  - ARM64 Linux 로컬 `/home/droid/hop-build`는 `d5c990f` 스냅샷 상태이므로, 이 기기에서 다음 APK 빌드 시 먼저 최신 커밋 반영 필요
+- **다음 할 일**:
+  1. 최신 Release APK(`2a841e8` 이후 반영본) 실사용 중 발견되는 Android 기기 특유 불편 사항이나 버그가 있으면 우선 보완 *(이 기기에서 재빌드 필요 시 `/home/droid/hop-build` 동기화 후 `GEMINI.md` 정책 적용)*
+  2. 필요 시 모바일 터치·물방울 핸들·IME 시나리오 E2E 확장
+  3. 추후 버전 업그레이드/배포 시 `package.json`·`tauri.conf.json`·`Cargo.toml`·`app/tauri.properties` 버전 동기화 및 Release APK 재빌드(ARM64 Linux에서는 `GEMINI.md` 초경량·Gradle 데몬 정리 정책 적용)
+  4. 추후 macOS(Xcode) 환경 확보 시 `tauri ios init` + `'ios'` 플랫폼 분기 + Swift 문서/PDF/인쇄 플러그인으로 iOS 포팅 착수
+
 ### [2026-12-01] (Windows 작업 PC) 레퍼런스 HOP 대비 Android 기능 최종 점검 및 iOS 포팅 보류 결정 기록
 - **기준 커밋**: `2a841e8` 기반 → 이번 문서 갱신(`docs/HANDOFF.md`) 커밋으로 `origin/main` 반영 (앱 소스·APK 무변경)
 - **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
