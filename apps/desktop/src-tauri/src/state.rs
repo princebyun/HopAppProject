@@ -113,6 +113,7 @@ pub struct DocumentSession {
     pub source_format: DocumentFormat,
     pub source_fingerprint: Option<FileFingerprint>,
     pub dirty: bool,
+    pub dirty_sequence: u64,
     pub revision: u64,
     pub page_count: u32,
     pub core: Option<DocumentCore>,
@@ -145,6 +146,7 @@ impl DocumentSessionManager {
             source_format: DocumentFormat::Hwp,
             source_fingerprint: None,
             dirty: false,
+            dirty_sequence: 0,
             revision: 1,
             page_count: core.page_count(),
             core: Some(core),
@@ -175,6 +177,7 @@ impl DocumentSessionManager {
             source_path: Some(path),
             source_format: format,
             dirty: false,
+            dirty_sequence: 0,
             revision: 1,
             page_count: 0,
             core: None,
@@ -214,9 +217,17 @@ impl DocumentSessionManager {
         self.sessions.values().any(|session| session.dirty)
     }
 
-    pub fn mark_document_dirty(&mut self, doc_id: &str) -> Result<(), String> {
+    pub fn mark_document_dirty(
+        &mut self,
+        doc_id: &str,
+        edit_sequence: Option<u64>,
+    ) -> Result<(), String> {
         let session = self.session_mut(doc_id)?;
         session.dirty = true;
+        session.dirty_sequence = match edit_sequence {
+            Some(seq) => session.dirty_sequence.max(seq),
+            None => session.dirty_sequence.saturating_add(1),
+        };
         Ok(())
     }
 
@@ -227,6 +238,7 @@ impl DocumentSessionManager {
         target_path: PathBuf,
         expected_revision: Option<u64>,
         allow_external_overwrite: bool,
+        saved_edit_sequence: Option<u64>,
     ) -> Result<SaveResult, String> {
         let session = self.session_mut(doc_id)?;
         session.check_revision(expected_revision)?;
@@ -245,7 +257,7 @@ impl DocumentSessionManager {
             crate::ui_text::text("save.verifyFailed"),
             crate::ui_text::text("save.convertFailed"),
         )?;
-        session.finish_hwp_save(target_path, &bytes, Some(core))?;
+        session.finish_hwp_save(target_path, &bytes, Some(core), saved_edit_sequence)?;
         let _ = std::fs::remove_file(&staged_path);
         Ok(session.save_result())
     }
@@ -277,6 +289,7 @@ impl DocumentSessionManager {
         content_uri: String,
         bytes: &[u8],
         core: DocumentCore,
+        saved_edit_sequence: Option<u64>,
     ) -> Result<SaveResult, String> {
         let session = self.session_mut(doc_id)?;
         if let Some(local_cache) = session.source_path.as_deref() {
@@ -287,7 +300,7 @@ impl DocumentSessionManager {
         session.core = Some(core);
         session.source_format = DocumentFormat::Hwp;
         session.revision += 1;
-        session.dirty = false;
+        session.dirty = session.has_unsaved_edits_since(saved_edit_sequence);
         session.page_svg_cache.clear();
         let mut result = session.save_result();
         result.source_path = Some(content_uri);
@@ -497,6 +510,7 @@ impl DocumentSessionManager {
             }
         };
         session.dirty = true;
+        session.dirty_sequence = session.dirty_sequence.saturating_add(1);
         session.revision += 1;
         session.page_count = session.ensure_core_loaded()?.page_count();
         session.page_svg_cache.clear();
@@ -659,11 +673,16 @@ impl DocumentSession {
         Ok(())
     }
 
+    fn has_unsaved_edits_since(&self, saved_edit_sequence: Option<u64>) -> bool {
+        saved_edit_sequence.is_some_and(|saved| self.dirty_sequence > saved)
+    }
+
     fn finish_hwp_save(
         &mut self,
         target_path: PathBuf,
         bytes: &[u8],
         core_override: Option<DocumentCore>,
+        saved_edit_sequence: Option<u64>,
     ) -> Result<(), String> {
         atomic_write(&target_path, bytes)?;
         if let Some(core) = core_override {
@@ -674,7 +693,7 @@ impl DocumentSession {
         self.source_format = DocumentFormat::Hwp;
         self.refresh_source_fingerprint_from_bytes(bytes)?;
         self.revision += 1;
-        self.dirty = false;
+        self.dirty = self.has_unsaved_edits_since(saved_edit_sequence);
         self.page_svg_cache.clear();
         Ok(())
     }
@@ -718,10 +737,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| crate::ui_text::text_with("path.saveParentMissing", &[&path.display()]))?;
+    #[cfg(unix)]
+    let existing_permissions = std::fs::metadata(path).ok().map(|meta| meta.permissions());
     let mut tmp = NamedTempFile::new_in(parent)
         .map_err(|e| crate::ui_text::text_with("tmp.createFailed", &[&parent.display(), &e]))?;
     tmp.write_all(bytes)
         .map_err(|e| crate::ui_text::text_with("tmp.writeFailed", &[&e]))?;
+    #[cfg(unix)]
+    if let Some(permissions) = existing_permissions {
+        let _ = tmp.as_file().set_permissions(permissions);
+    }
     tmp.as_file()
         .sync_all()
         .map_err(|e| crate::ui_text::text_with("tmp.flushFailed", &[&e]))?;
@@ -961,6 +986,7 @@ mod tests {
             source_format: DocumentFormat::Hwp,
             source_fingerprint: Some(file_fingerprint(&path).unwrap()),
             dirty: false,
+            dirty_sequence: 0,
             revision: 1,
             page_count: 0,
             core: Some(DocumentCore::new_empty()),
@@ -999,6 +1025,7 @@ mod tests {
             source_format: DocumentFormat::Hwp,
             source_fingerprint: Some(file_fingerprint(&source_path).unwrap()),
             dirty: false,
+            dirty_sequence: 0,
             revision: 1,
             page_count: 0,
             core: Some(DocumentCore::new_empty()),
@@ -1026,6 +1053,7 @@ mod tests {
             source_format: DocumentFormat::Hwp,
             source_fingerprint: Some(file_fingerprint(&path).unwrap()),
             dirty: false,
+            dirty_sequence: 0,
             revision: 1,
             page_count: 0,
             core: Some(DocumentCore::new_empty()),
@@ -1088,6 +1116,7 @@ mod tests {
                 target_path.clone(),
                 Some(opened.revision),
                 false,
+                None,
             )
             .unwrap();
 
@@ -1121,6 +1150,7 @@ mod tests {
                 target_path,
                 Some(opened.revision),
                 false,
+                None,
             )
             .unwrap_err();
 
@@ -1145,9 +1175,96 @@ mod tests {
         let mut manager = DocumentSessionManager::default();
         let opened = manager.create_document().unwrap();
 
-        manager.mark_document_dirty(&opened.doc_id).unwrap();
+        manager.mark_document_dirty(&opened.doc_id, Some(1)).unwrap();
 
         assert!(manager.session(&opened.doc_id).unwrap().dirty);
-        assert!(manager.mark_document_dirty("missing").is_err());
+        assert_eq!(manager.session(&opened.doc_id).unwrap().dirty_sequence, 1);
+        assert!(manager.mark_document_dirty("missing", None).is_err());
+    }
+
+    #[test]
+    fn commit_staged_hwp_save_keeps_dirty_when_edited_during_save() {
+        let mut manager = DocumentSessionManager::default();
+        let opened = manager.create_document().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let staged_path = dir.path().join("save-race.tmp");
+        let target_path = dir.path().join("saved-race.hwp");
+
+        let bytes = manager
+            .session(&opened.doc_id)
+            .unwrap()
+            .core
+            .as_ref()
+            .unwrap()
+            .export_hwp_native()
+            .unwrap();
+        std::fs::write(&staged_path, &bytes).unwrap();
+
+        manager.mark_document_dirty(&opened.doc_id, Some(1)).unwrap();
+        // Simulated edit arriving after snapshot (sequence 1) was captured.
+        manager.mark_document_dirty(&opened.doc_id, Some(2)).unwrap();
+
+        let result = manager
+            .commit_staged_hwp_save(
+                &opened.doc_id,
+                staged_path,
+                target_path,
+                Some(opened.revision),
+                false,
+                Some(1),
+            )
+            .unwrap();
+
+        assert!(result.dirty);
+        assert!(manager.session(&opened.doc_id).unwrap().dirty);
+        assert_eq!(result.revision, opened.revision + 1);
+    }
+
+    #[test]
+    fn finalize_android_hwp_save_keeps_dirty_when_edited_during_save() {
+        let mut manager = DocumentSessionManager::default();
+        let opened = manager.create_document().unwrap();
+        let bytes = manager
+            .session(&opened.doc_id)
+            .unwrap()
+            .core
+            .as_ref()
+            .unwrap()
+            .export_hwp_native()
+            .unwrap();
+        let core = editable_core_from_bytes(&bytes, "verify", "convert").unwrap();
+
+        manager.mark_document_dirty(&opened.doc_id, Some(3)).unwrap();
+        manager.mark_document_dirty(&opened.doc_id, Some(4)).unwrap();
+
+        let result = manager
+            .finalize_android_hwp_save(
+                &opened.doc_id,
+                "content://docs/1".to_string(),
+                &bytes,
+                core,
+                Some(3),
+            )
+            .unwrap();
+
+        assert!(result.dirty);
+        assert!(manager.session(&opened.doc_id).unwrap().dirty);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_existing_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.hwp");
+        std::fs::write(&path, b"before").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        atomic_write(&path, b"after").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        assert_eq!(std::fs::read(&path).unwrap(), b"after");
     }
 }

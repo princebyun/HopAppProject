@@ -7,6 +7,7 @@ import { sanitizeAuthoringFontFamily } from '@/core/font-authoring-policy';
 import { getCustomSelectRoot, syncCustomSelect } from './custom-select';
 import { setupColorPicker } from './color-picker';
 import { closeToolbarPopup } from './toolbar-popup';
+import { requestEditorFocusRestore } from '../host/editor-focus-guard';
 import { t } from '../hop-i18n';
 
 /** 서식 도구 모음 (style-bar) 컨트롤러 */
@@ -172,24 +173,34 @@ export class Toolbar {
       input.focus();
       input.select();
 
-      const commit = () => {
-        const num = parseInt(input.value, 10);
-        if (num > 0) {
-          const clamped = Math.min(500, num);
-          this.ensureLsOption(clamped);
-          this.lsSelect.value = String(clamped);
-          syncCustomSelect(this.lsSelect);
-          this.dispatcher.dispatch('format:line-spacing', { value: clamped });
+      let finished = false;
+      const finish = (apply: boolean, restoreFocus: boolean) => {
+        if (finished) return;
+        finished = true;
+        if (apply) {
+          const num = parseInt(input.value, 10);
+          if (num > 0) {
+            const clamped = Math.min(500, num);
+            this.ensureLsOption(clamped);
+            this.lsSelect.value = String(clamped);
+            syncCustomSelect(this.lsSelect);
+            this.dispatcher.dispatch('format:line-spacing', { value: clamped });
+          }
         }
         input.remove();
         host.style.display = '';
+        if (restoreFocus) requestEditorFocusRestore(document);
       };
 
       input.addEventListener('keydown', (ke) => {
-        if (ke.key === 'Enter') { ke.preventDefault(); commit(); }
-        else if (ke.key === 'Escape') { input.remove(); host.style.display = ''; }
+        if (ke.key === 'Enter') { ke.preventDefault(); finish(true, true); }
+        else if (ke.key === 'Escape') { ke.preventDefault(); finish(false, true); }
       });
-      input.addEventListener('blur', commit);
+      input.addEventListener('blur', () => {
+        const active = document.activeElement;
+        const shouldRestore = !active || active === document.body || active === input;
+        finish(true, shouldRestore);
+      });
     });
 
     // ▲ 버튼: +5%

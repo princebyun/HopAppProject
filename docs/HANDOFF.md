@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | **Android 네이티브 (Kotlin)** | `apps/desktop/src-tauri/gen/android/app/src/main/java/com/planbyun/hop/MainActivity.kt` | Edge-to-Edge 시스템 바 + 가상 키보드(IME) 인셋 CSS 반영(`--android-inset-*`, `data-ime-open`, `hop-ime-visibility`), 뒤로가기 브리지, 인텐트 수신 |
 | | `.../HopAndroidPlugin.kt` | Tauri 2 Android 플러그인 커맨드(SAF 열기/저장, URI 쓰기/읽기, 외부 뷰어 열기, WebView 인쇄, PDF 글꼴 추출, 앱 종료 `exitApp`) |
-| | `.../AndroidDocumentSupport.kt` | SAF 읽기 전용 URI 판별(`FLAG_SUPPORTS_WRITE`), 파일 복사/캐시 정리(문서 12시간·스테이징 15분), PDF 폰트 O(1) 직결 추출 |
+| | `.../AndroidDocumentSupport.kt`, `.../AndroidSafTransfer.kt` | SAF 읽기 전용 URI 판별(`FLAG_SUPPORTS_WRITE`), 백업·비절단 `"rw"`·실패 롤백 안전 SAF 쓰기, 파일 복사/캐시 정리(문서 12시간·스테이징 15분), PDF 폰트 O(1) 직결 추출 |
 | | `.../app/build.gradle.kts`, `proguard-rules.pro`, `AndroidManifest.xml` | Android 빌드·서명·R8 Keep 규칙(`com.planbyun.hop.**`, `app.tauri.**`), `.hwp`/`.hwpx` 파일 인텐트 필터 |
 | **Rust 백엔드** | `apps/desktop/src-tauri/src/android_bridge.rs`, `android_commands.rs` | Android 플러그인 JNI/IPC 브리지, 비동기 최근 문서 미리보기 생성, 스테이징 저장 및 PDF 내보내기 |
 | | `apps/desktop/src-tauri/src/pdf_image_orientation.rs`, `pdf_export.rs` | PDF 내보내기 시 SVG 내 JPEG EXIF 방향(Orientation 2~8) 정방향 픽셀 정규화 |
@@ -42,6 +42,7 @@
 | | `apps/studio-host/src/core/mobile-viewport.ts` | 2손가락 핀치 줌(120Hz RAF 병합), `ResizeObserver` 분할 화면 폭 자동 맞춤, IME 열림 시 활성 커서 자동 스크롤 |
 | | `apps/studio-host/src/ui/mobile-touch-toolbar.ts` | 우측 하단 플로팅 터치 퀵바(`드래그 선택` 토글, `복사`, `오려두기`, `붙이기`, `메뉴 ⋯`) |
 | | `apps/studio-host/src/core/image-orientation.ts`, `src/command/commands/insert.ts` | 이미지 삽입 시 JPEG EXIF 정방향 보정 및 `<canvas>`(`0×0`)·`img.src` 메모리 즉시 해제 |
+| | `apps/studio-host/src/host/editor-focus-guard.ts`, `src/ui/custom-select.ts` | IME 조합 확정(capture `pointerdown`/`mousedown`), 비편집 크롬·컨텍스트 메뉴 포커스 보호, 서식바 선택 상자 에디터 포커스 복원 |
 | | `apps/studio-host/src/core/desktop-events.ts`, `src/command/commands/file.ts` | Android 뒤로가기 팝업 우선 닫기·미저장 종료 보호, `file:quit` 종료 커맨드 |
 | | `apps/studio-host/src/styles/android.css`, `src/styles/mobile-touch.css` | 스마트폰·태블릿 반응형 레이아웃, IME 열림 시 `#status-bar` 숨김, 퀵바 및 물방울 핸들 스타일 |
 | **APK 빌드 자동화** | `scripts/build-android-apk.mjs`, `package.json` | Studio 빌드 → Rust `aarch64-linux-android` 컴파일 → `jniLibs`/PDF 폰트 배치 → Gradle APK 패키징 → `dist-apk/` 복사 |
@@ -86,9 +87,10 @@ Release APK에 실기기 설치용 서명을 적용하려면, 기존 PC에서 �
 
 **1) 코드 검증 (APK 빌드 전 필수)**
 ```bash
-pnpm run test:studio      # Vitest (최근 기준: 26개 파일, 190개 테스트 통과)
+pnpm run test:studio      # Vitest (최근 기준: 27개 파일, 205개 테스트 통과)
+pnpm run test:e2e         # headless Chrome CDP E2E (IME 조합·포커스·선택 상자 7개 시나리오, 외부 패키지 무의존)
 pnpm run build:studio     # TypeScript 타입 체크(tsc) + Vite 프로덕션 번들
-pnpm run test:desktop     # Rust 단위 테스트 68개 + 통합 테스트 24개 통과
+pnpm run test:desktop     # Rust 단위 테스트 71개 + 통합 테스트 24개
 pnpm run clippy:desktop   # Rust Clippy 경고 0건 확인
 ```
 *(Windows PowerShell 5.1에서는 `&&` 대신 `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE };`로 체이닝합니다.)*
@@ -107,7 +109,7 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 **3) 최신 기준 APK 산출물 명세**
 | 구분 | 출력 경로 | 최근 크기 | 용도 및 특징 |
 | --- | --- | --- | --- |
-| **Signed Release APK** | `dist-apk/HOP-0.5.4-android-arm64-release.apk` | 약 `52.27 MB` | **실기기 설치용**, Rust `--release` + R8 난독화/최적화 + v2 서명 |
+| **Signed Release APK** | `dist-apk/HOP-0.5.4-android-arm64-release.apk` | 약 `52.43 MB` | **실기기 설치용**, Rust `--release` + R8 난독화/최적화 + v2 서명 |
 | **Debug APK** | `dist-apk/HOP-0.5.4-android-arm64-debug.apk` | 약 `647.33 MB` | 개발·디버깅용, JNI 디버그 심볼 포함, 디버그 키 서명 |
 
 **4) APK 서명 검증 (`apksigner`)**
@@ -187,6 +189,48 @@ node scripts/build-android-apk.mjs --debug --skip-studio-build
 ## 6. 세션 인수인계 기록 (Handover Log)
 
 새 작업 세션을 마칠 때마다 가장 위쪽에 최신 항목을 추가합니다.
+
+### [2026-12-01] (ARM64 Linux) 높음·중간 버그 12건(묶음 1~3 + 추가 8·12번) 일괄 수정, E2E 편입 및 Release APK 재빌드
+- **기준 커밋**: `6eed21d` 기반 → 이번 세션 변경 사항 커밋으로 `origin/main` 반영
+- **버전 현황**: `v0.5.4` 유지 (버전 변경 없음 — Android `versionName=0.5.4`, `versionCode=5004`, `third_party/rhwp` `v0.9.0` `c9095c5f`)
+- **작업 환경**: Debian 13 (trixie) `aarch64` Linux (Android 16 AVF VM) / Antigravity — Node `v24.22.3`, `pnpm@10.33.0`, Rust `1.93.1` (`aarch64-linux-android` + `clippy`), JDK 17, Android SDK API 36, Google Chrome `158` (`arm64` headless CDP)
+- **완료된 작업**:
+  1. **묶음 1 — 입력·포커스·선택 상자 (1~3번)** 및 저장소 E2E 편입:
+     - `apps/studio-host/src/host/editor-focus-guard.ts` 신설 및 `main.ts` 연동: 캡처 단계 `pointerdown`/`mousedown`에서 한글 IME 조합 중이면 `blur()`→`focus({ preventScroll: true })`로 조합을 먼저 확정해 원래 위치 입력 및 드래그 시 데이터 손실 차단
+     - `#menu-bar`, `#icon-toolbar`, `#style-bar`, `#status-bar`, `#h-ruler`, `#v-ruler`, `#ruler-corner`, `.context-menu`, `.bullet-popup` 비편집 대상 `mousedown` 가드 적용 및 `command/commands/edit.ts`의 `edit:cut`/`edit:copy` 포커스 복원 보강
+     - `ui/custom-select.ts`, `ui/toolbar-popup.ts`, `ui/toolbar.ts`: 서식 도구 모음 선택 상자(`sb-combo`, `sb-ls-select`) 확정 시 `trigger.focus()` 제거·에디터 포커스 복원(`hop-editor-focus-restore`), 마우스 오픈 팝업 `Escape` 시 에디터 포커스 유지, 줄 간격 직접 입력 중복 커밋 방지
+     - Node 24 내장 `WebSocket` 기반 무의존 headless Chrome CDP E2E 테스트(`tests/e2e/cdp-harness.mjs`, `tests/e2e/input-focus-ime.test.mjs`, `pnpm run test:e2e`) 편입
+  2. **묶음 2 — 데이터 손실 방지 (4·5·7번)**:
+     - 저장 진행 중 편집 추적(`state.rs`, `commands.rs`, `android_commands.rs`, `tauri-bridge.ts`, `main.ts`, `file.ts`): 단조 증가 `editSequence`/`dirty_sequence` 도입으로 `exportHwp()` 스냅샷 이후 입력된 편집은 저장 완료 후에도 TS·Rust 양쪽에서 `dirty = true` 유지 및 창 닫기 안전 저장 중단
+     - `AndroidManifest.xml` `configChanges`에 `fontScale|fontWeightAdjustment|layoutDirection|colorMode|navigation|touchscreen|mcc|mnc` 추가
+     - `AndroidSafTransfer.kt` 신설(`AndroidDocumentSupport.kt` 위임): 스테이징 파일 사전 검증 + 기존 URI 임시 백업 + 비절단 `"rw"` `ParcelFileDescriptor`/`FileChannel` 덮어쓰기·`truncate`·`force(true)` 우선 적용(미지원 프로바이더는 `"wt"`/`"w"` 폴백) + 실패 시 원본 자동 복원
+  3. **묶음 3 — 비동기화 및 터치·IME·CSS 범위 정리 (6번, 9~11번)**:
+     - `commands.rs`의 `commit_staged_hwp_save`, `check_external_modification`, `export_pdf`, `export_pdf_from_hwp_path`, `list_local_fonts`, `read_local_font`를 `pub async fn` + `tauri::async_runtime::spawn_blocking`으로 전환
+     - `mobile-touch-hit.ts`·`main.ts`: `computeTouchBorderTolerance`로 짧은 표 행 경계 허용치 클램핑(`min(10, max(4, floor(minH * 0.25)))`), 터치 UI·히트 확장을 `isMobileTouchUi`(Android/coarse)로 한정하고 마우스 포인터 입력 시 확장 비활성화
+     - `main.ts`: `onVirtualKeyboardShown`의 `updateCaret(true)` → `updateCaret(false)` 수정으로 IME 열림 시 커서 스크롤 정상화
+     - `styles/android.css`·`main.ts`: `.md-sub.open`, `.modal-overlay .dialog-wrap` overflow, 태블릿 `768~1480px` `.menu-dropdown` 규칙 및 `installMobileViewportSupport`를 Android/coarse-pointer 환경으로 한정
+  4. **추가 수정 (8번 · 12번)**:
+     - `command/commands/edit.ts`: 중첩 표(`cellPath.length > 1`) `copySelectionInCellByPath`/`exportSelectionInCellHtmlByPath` 지원 및 WASM 복사 `ok: false` 시 클립보드 덮어쓰기·잘라내기 삭제 차단
+     - `state.rs` `atomic_write`: `#[cfg(unix)]`에서 기존 파일 권한을 임시 파일에 복사한 뒤 `persist`해 `0600` 권한 축소 방지
+  5. **로컬 Release APK 재빌드 및 캐시 정리 (`GEMINI.md` 정책)**:
+     - `/home/droid/hop-build`에서 Release 전용 빌드(`pnpm run build:android:release`, Debug 생략) → `apksigner verify` v2 통과 → `dist-apk/HOP-0.5.4-android-arm64-release.apk` 복사 → `target/`·`app/build/` 즉시 삭제(**2,553 MB** 확보, `/home/droid` 남은 용량 **35G**)
+- **검증 및 APK 상태**:
+  - `pnpm run test:studio`: **27개 파일, 205개 테스트 통과**
+  - `pnpm run test:upstream`: **39개 테스트 통과**
+  - `node --test tests/android-safety.test.mjs`: **5/5 통과**
+  - `pnpm run build:studio`: **`tsc && vite build` 통과**
+  - `pnpm run test:e2e`: **headless Chrome CDP E2E 7/7 통과**
+  - Rust (`cargo clippy --target aarch64-linux-android --lib -- -D warnings`): **경고 0건, 오류 0건 통과**
+  - Android Release APK: `dist-apk/HOP-0.5.4-android-arm64-release.apk` (`52.43 MB`, SHA-256 `a533bf63f792c9757beafe3fcca0857e03caeb10ef0c042dc434cabef60fe830`, `apksigner verify` v2 서명 통과)
+  - `third_party/rhwp` 무변경, 제외 파일(키스토어/APK/`.so`/`tauri.settings.gradle`) Git 미포함 확인
+- **남은 이슈**:
+  - 이 ARM64 Linux VM에는 데스크톱 GTK/WebKitGTK 개발 라이브러리가 없어 데스크톱 호스트 `pnpm run test:desktop`·`pnpm run clippy:desktop` 실행은 생략(Android 타깃 `--lib` clippy 및 Release 빌드로 Rust 컴파일 검증 대체; `state.rs` 신규 단위 테스트 3건 포함 실행은 Windows/macOS PC에서 확인 필요)
+  - 낮음 우선순위 항목(13번): 더블클릭 단어 선택(upstream 기능 부재), Windows Ctrl+휠 고정 단계/`stopPropagation`, 최근 문서 `\\?\` 접두어, 최근 문서 대화상자 Cancel Enter 처리, 저장 중 Ctrl+S 재입력 경고, 진행 상태 메시지 잔존 등
+  - 리팩토링 후보: `main.ts`·`tauri-bridge.ts`·`toolbar.ts`·`state.rs`·`commands.rs` 대형 파일 분리, 미사용 네이티브 편집 API 정리, 터치 어댑터 상태 기계화
+- **다음 할 일**:
+  1. Windows 작업 PC에서 최신 코드 pull 후 `pnpm run test:desktop` (신규 `state.rs` 단위 테스트 포함) 및 `pnpm run clippy:desktop` 교차 확인
+  2. 필요 시 낮음 우선순위(13번) UX 개선 및 대형 파일 리팩토링 진행
+  3. 추후 버전 업그레이드/배포 시 `package.json`·`tauri.conf.json`·`Cargo.toml` 버전 동기화 및 Release APK 재빌드
 
 ### [2026-12-01] (Windows 작업 PC) 전체 소스 분석 및 브라우저 E2E 자체 테스트 — 입력 불가·데이터 손실 버그 확인 (코드 수정 없음)
 - **기준 커밋**: `1189733` 이후 이 기록이 포함된 커밋 (문서만 변경, 앱 코드 무변경)

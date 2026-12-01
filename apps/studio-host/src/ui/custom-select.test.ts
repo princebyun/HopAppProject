@@ -139,6 +139,7 @@ class FakeElement {
   }
 
   focus() {}
+  blur() {}
 
   private allDescendants(): FakeElement[] {
     const result: FakeElement[] = [];
@@ -202,6 +203,7 @@ function createFakeSelect(className: string, options: string[] = []): FakeElemen
 class FakeDocument {
   body = new FakeElement('body');
   head = new FakeElement('head');
+  activeElement: FakeElement | null = null;
   private listeners = new Map<string, Array<(event: unknown) => void>>();
 
   createElement(tag: string): FakeElement {
@@ -215,6 +217,11 @@ class FakeDocument {
   }
 
   removeEventListener() {}
+
+  dispatchEvent(event: { type: string }) {
+    this.listeners.get(event.type)?.forEach((fn) => fn(event));
+    return true;
+  }
 
   querySelectorAll<T = FakeElement>(selector: string): T[] {
     return this.body.querySelectorAll<T>(selector);
@@ -386,6 +393,62 @@ describe('custom-select', () => {
     select.addEventListener('change', () => { focused = 'editor'; });
     root.querySelectorAll<FakeElement>('.custom-select-option')[1].dispatchEvent({ type: 'click' });
     expect(focused).toBe('editor');
+  });
+
+  it('does not trap focus on toolbar custom-select trigger and requests editor focus restore', () => {
+    const container = new FakeElement('div');
+    const select = createFakeSelect('sb-combo', ['바탕글', '본문']);
+    container.appendChild(select);
+    enhanceCustomSelects(container as unknown as ParentNode);
+    const root = getCustomSelectRoot(select as unknown as HTMLSelectElement) as unknown as FakeElement;
+    const trigger = root.querySelector('.custom-select-trigger')!;
+    const triggerFocus = vi.spyOn(trigger, 'focus');
+    const triggerBlur = vi.spyOn(trigger, 'blur');
+    const restoreRequested = vi.fn();
+    fakeDocument.addEventListener('hop-editor-focus-restore', restoreRequested);
+    fakeDocument.activeElement = trigger;
+
+    root.querySelectorAll<FakeElement>('.custom-select-option')[1].dispatchEvent({ type: 'click' });
+
+    expect(select.value).toBe('본문');
+    expect(triggerFocus).not.toHaveBeenCalled();
+    expect(triggerBlur).toHaveBeenCalledOnce();
+    expect(restoreRequested).toHaveBeenCalledOnce();
+  });
+
+  it('keeps trigger focus for dialog custom-selects after committing an option', () => {
+    const container = new FakeElement('div');
+    const select = createFakeSelect('dialog-select', ['A4', 'B5']);
+    container.appendChild(select);
+    enhanceCustomSelects(container as unknown as ParentNode);
+    const root = getCustomSelectRoot(select as unknown as HTMLSelectElement) as unknown as FakeElement;
+    const trigger = root.querySelector('.custom-select-trigger')!;
+    const triggerFocus = vi.spyOn(trigger, 'focus');
+
+    root.querySelectorAll<FakeElement>('.custom-select-option')[1].dispatchEvent({ type: 'click' });
+
+    expect(select.value).toBe('B5');
+    expect(triggerFocus).toHaveBeenCalledOnce();
+  });
+
+  it('closes a toolbar popup on Escape without stealing focus from the editor', () => {
+    const container = new FakeElement('div');
+    const select = createFakeSelect('sb-combo', ['바탕글', '본문']);
+    const editorTextarea = new FakeElement('textarea');
+    container.appendChild(select);
+    fakeDocument.activeElement = editorTextarea;
+    enhanceCustomSelects(container as unknown as ParentNode);
+    const root = getCustomSelectRoot(select as unknown as HTMLSelectElement) as unknown as FakeElement;
+    const trigger = root.querySelector('.custom-select-trigger')!;
+    const panel = root.querySelector('.custom-select-menu')!;
+    const triggerFocus = vi.spyOn(trigger, 'focus');
+
+    trigger.dispatchEvent({ type: 'click' });
+    expect(panel.hidden).toBe(false);
+    fakeDocument.dispatchEvent({ type: 'keydown', key: 'Escape', stopPropagation: vi.fn() } as unknown as { type: string });
+
+    expect(panel.hidden).toBe(true);
+    expect(triggerFocus).not.toHaveBeenCalled();
   });
 
   it('syncCustomSelect updates display text and selected class', () => {

@@ -163,7 +163,7 @@ const desktopCommands = new Map<string, CommandDef>([
       const result = await desktop.saveDocumentFromCommand();
       if (result) {
         services.eventBus.emit('desktop-document-saved', result);
-        emitStatus(services, t('hop.status.saved'));
+        emitStatus(services, result.dirty ? t('hop.status.modified') : t('hop.status.saved'));
       }
     });
   })],
@@ -176,7 +176,7 @@ const desktopCommands = new Map<string, CommandDef>([
       const result = await desktop.saveDocumentAsFromCommand();
       if (result) {
         services.eventBus.emit('desktop-document-saved', result);
-        emitStatus(services, t('hop.status.saved'));
+        emitStatus(services, result.dirty ? t('hop.status.modified') : t('hop.status.saved'));
       }
     });
   })],

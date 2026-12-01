@@ -34,6 +34,32 @@ describe('mobile-touch-adapter', () => {
     expect(objectRenderer.getHandleAtPoint(68, 35)).toBe('rotate');
     expect(objectRenderer.getHandleAtPoint(200, 300)).toBeNull();
     expect(resizeRenderer.hitTestBorder(10, 20, [], 4)).toBe(10);
+    // Short table rows clamp border tolerance so cell interiors stay clickable/tappable.
+    expect(resizeRenderer.hitTestBorder(10, 20, [{ pageIndex: 0, x: 0, y: 0, w: 100, h: 20 }], 4)).toBe(5);
+    expect(resizeRenderer.hitTestBorder(10, 20, [{ pageIndex: 0, x: 0, y: 0, w: 100, h: 14 }], 4)).toBe(4);
+    expect(resizeRenderer.hitTestBorder(10, 20, [{ pageIndex: 0, x: 0, y: 0, w: 100, h: 60 }], 4)).toBe(10);
+  });
+
+  it('keeps exact upstream hit targets when mouse pointer is active on touch-capable devices', () => {
+    let pointerType: 'touch' | 'mouse' = 'mouse';
+    const objectRenderer = {
+      handles: [{ dir: 'se', cx: 100, cy: 200 }],
+      getHandleAtPoint: vi.fn((_x: number, _y: number): string | null => null),
+    };
+    const resizeRenderer = {
+      hitTestBorder: vi.fn((_x: number, _y: number, _b: unknown[], tol?: number) => tol),
+    };
+
+    enhanceRendererTouchTargets(objectRenderer, resizeRenderer, {
+      shouldExpand: () => pointerType !== 'mouse',
+    });
+
+    expect(objectRenderer.getHandleAtPoint(116, 212)).toBeNull();
+    expect(resizeRenderer.hitTestBorder(10, 20, [{ h: 60 }], 4)).toBe(4);
+
+    pointerType = 'touch';
+    expect(objectRenderer.getHandleAtPoint(116, 212)).toBe('se');
+    expect(resizeRenderer.hitTestBorder(10, 20, [{ h: 60 }], 4)).toBe(10);
   });
 
   it('starts immediate touch drag in image placement mode, drag-select mode, or on selected object handles', () => {

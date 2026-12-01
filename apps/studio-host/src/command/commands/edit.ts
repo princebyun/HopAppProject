@@ -8,6 +8,7 @@ import {
 import { replaceUpstreamCommands } from '../replace-upstream-commands';
 
 type ClipboardInputHandler = {
+  focus?: () => void;
   getSelection?: () => { start: DocumentPosition; end: DocumentPosition } | null;
   performCopy?: () => void;
   performCut?: () => void;
@@ -26,12 +27,70 @@ function overrideExecute(
   return { ...upstreamCommand, execute };
 }
 
+function isNestedCellPosition(position: DocumentPosition): boolean {
+  return position.parentParaIndex !== undefined && (position.cellPath?.length ?? 0) > 1;
+}
+
+function cellParaIndexOf(position: DocumentPosition): number {
+  const path = position.cellPath;
+  return path && path.length > 0 ? path[path.length - 1].cellParaIndex : position.cellParaIndex!;
+}
+
+function isWasmCopyOk(rawResult: unknown): boolean {
+  if (rawResult === undefined) return true;
+  if (typeof rawResult === 'string') {
+    try {
+      const parsed = JSON.parse(rawResult) as { ok?: unknown };
+      return parsed.ok === true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof rawResult === 'object' && rawResult !== null && 'ok' in rawResult) {
+    return (rawResult as { ok?: unknown }).ok === true;
+  }
+  return false;
+}
+
+function copyNestedCellSelectionToWasm(
+  services: CommandServices,
+  start: DocumentPosition,
+  end: DocumentPosition,
+): string | null {
+  const pathJson = JSON.stringify(start.cellPath);
+  const startCellPara = cellParaIndexOf(start);
+  const endCellPara = cellParaIndexOf(end);
+  const result = services.wasm.copySelectionInCellByPath(
+    start.sectionIndex,
+    start.parentParaIndex!,
+    pathJson,
+    startCellPara,
+    start.charOffset,
+    endCellPara,
+    end.charOffset,
+  );
+  if (!isWasmCopyOk(result)) return null;
+  try {
+    return services.wasm.exportSelectionInCellHtmlByPath(
+      start.sectionIndex,
+      start.parentParaIndex!,
+      pathJson,
+      startCellPara,
+      start.charOffset,
+      endCellPara,
+      end.charOffset,
+    );
+  } catch {
+    return '';
+  }
+}
+
 function copyCellSelectionToWasm(
   services: CommandServices,
   start: DocumentPosition,
   end: DocumentPosition,
-): string {
-  services.wasm.copySelectionInCell(
+): string | null {
+  const result = services.wasm.copySelectionInCell(
     start.sectionIndex,
     start.parentParaIndex!,
     start.controlIndex!,
@@ -41,6 +100,7 @@ function copyCellSelectionToWasm(
     end.cellParaIndex!,
     end.charOffset,
   );
+  if (!isWasmCopyOk(result)) return null;
   try {
     return services.wasm.exportSelectionInCellHtml(
       start.sectionIndex,
@@ -61,14 +121,15 @@ function copyBodySelectionToWasm(
   services: CommandServices,
   start: DocumentPosition,
   end: DocumentPosition,
-): string {
-  services.wasm.copySelection(
+): string | null {
+  const result = services.wasm.copySelection(
     start.sectionIndex,
     start.paragraphIndex,
     start.charOffset,
     end.paragraphIndex,
     end.charOffset,
   );
+  if (!isWasmCopyOk(result)) return null;
   try {
     return services.wasm.exportSelectionHtml(
       start.sectionIndex,
@@ -86,7 +147,10 @@ function copySelectionToWasm(
   services: CommandServices,
   start: DocumentPosition,
   end: DocumentPosition,
-): string {
+): string | null {
+  if (isNestedCellPosition(start)) {
+    return copyNestedCellSelectionToWasm(services, start, end);
+  }
   return start.parentParaIndex !== undefined
     ? copyCellSelectionToWasm(services, start, end)
     : copyBodySelectionToWasm(services, start, end);
@@ -118,10 +182,19 @@ async function writeSelectedText(
   if (!selection) return null;
 
   const html = copySelectionToWasm(services, selection.start, selection.end);
+  if (html === null) return null;
   const text = services.wasm.getClipboardText();
   const markedHtml = prepareRhwpInternalClipboardHtml(inputHandler, html, text);
   await writeTextHtmlToClipboard(text, markedHtml);
   return serializeSelection(selection);
+}
+
+function restoreEditorFocusIfNoModal(inputHandler: ClipboardInputHandler): void {
+  if (typeof document !== 'undefined' && typeof document.querySelector === 'function'
+    && document.querySelector('.modal-overlay')) {
+    return;
+  }
+  inputHandler.focus?.();
 }
 
 function executeClipboardAction(
@@ -135,9 +208,11 @@ function executeClipboardAction(
   if (context.inPictureObjectSelection || context.inTableObjectSelection) {
     if (action === 'cut') inputHandler.performCut?.();
     else inputHandler.performCopy?.();
+    restoreEditorFocusIfNoModal(inputHandler);
     return;
   }
 
+  restoreEditorFocusIfNoModal(inputHandler);
   void writeSelectedText(services, inputHandler)
     .then((copiedSelection) => {
       const currentSelection = inputHandler.getSelection?.();
@@ -149,9 +224,11 @@ function executeClipboardAction(
       ) {
         inputHandler.performDelete?.();
       }
+      restoreEditorFocusIfNoModal(inputHandler);
     })
     .catch((error) => {
       console.warn(`[edit:${action}] ${action === 'cut' ? '오려 두기' : '복사하기'} 실패:`, error);
+      restoreEditorFocusIfNoModal(inputHandler);
     });
 }
 

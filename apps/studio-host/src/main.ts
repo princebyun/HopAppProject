@@ -44,6 +44,10 @@ import { UpdateNotice, type UpdateNoticeActions } from '@/ui/update-notice';
 import { HomeScreen } from '@/ui/home-screen';
 import type { DesktopBridgeApi } from '@/core/tauri-bridge';
 import { createCommandRuntime } from './host/command-runtime';
+import {
+  installEditorFocusGuard,
+  type EditorFocusInputHandler,
+} from './host/editor-focus-guard';
 import { createRendererSession } from './host/renderer-session';
 
 const wasm = createBridge();
@@ -176,11 +180,22 @@ async function initialize(): Promise<void> {
     const tableObjectRenderer = new TableObjectRenderer(container, canvasView.getVirtualScroll());
     const tableResizeRenderer = new TableResizeRenderer(container, canvasView.getVirtualScroll());
     const pictureObjectRenderer = new TableObjectRenderer(container, canvasView.getVirtualScroll(), true);
-    const isTouchCapable = desktopPlatform === 'android'
-      || (typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0));
-    if (isTouchCapable) {
-      enhanceRendererTouchTargets(tableObjectRenderer as never, tableResizeRenderer as never);
-      enhanceRendererTouchTargets(pictureObjectRenderer as never);
+    const isMobileTouchUi = desktopPlatform === 'android'
+      || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches));
+    const hasTouchInput = isMobileTouchUi
+      || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+    let lastPointerType = isMobileTouchUi ? 'touch' : 'mouse';
+    if (isMobileTouchUi) {
+      document.addEventListener(
+        'pointerdown',
+        (event) => {
+          lastPointerType = (event as PointerEvent).pointerType || lastPointerType;
+        },
+        true,
+      );
+      const touchHitOptions = { shouldExpand: () => lastPointerType !== 'mouse' };
+      enhanceRendererTouchTargets(tableObjectRenderer as never, tableResizeRenderer as never, touchHitOptions);
+      enhanceRendererTouchTargets(pictureObjectRenderer as never, undefined, touchHitOptions);
     }
 
     inputHandler.setDispatcher(dispatcher);
@@ -197,6 +212,9 @@ async function initialize(): Promise<void> {
 
     new MenuBar(document.getElementById('menu-bar')!, eventBus, dispatcher, registry);
     installNonEditorContextMenuGuards(document);
+    installEditorFocusGuard({
+      getInputHandler: () => inputHandler as unknown as EditorFocusInputHandler | null,
+    });
 
     // 툴바 내 data-cmd 버튼 클릭 → 커맨드 디스패치
     document.querySelectorAll('.tb-btn[data-cmd]').forEach(btn => {
@@ -234,7 +252,7 @@ async function initialize(): Promise<void> {
 
     setupFileInput();
     setupZoomControls();
-    if (isTouchCapable) {
+    if (isMobileTouchUi) {
       mobileTouchToolbar = new MobileTouchToolbar({
         host: document.getElementById('editor-area') ?? container,
         hasDocument: () => wasm.pageCount > 0,
@@ -256,34 +274,37 @@ async function initialize(): Promise<void> {
           container.dispatchEvent(ctxEvent);
         },
       });
+      installMobileViewportSupport({
+        container,
+        menuBar: document.getElementById('menu-bar'),
+        getPageCount: () => wasm.pageCount,
+        getFirstPageWidth: () => {
+          if (wasm.pageCount <= 0) return null;
+          try {
+            return wasm.getPageInfo(0).width;
+          } catch {
+            return null;
+          }
+        },
+        getZoom: () => canvasView?.getViewportManager().getZoom() ?? 1.0,
+        setZoom: (zoom, anchor) => {
+          canvasView?.getViewportManager().setZoom(zoom, anchor);
+        },
+        onVirtualKeyboardShown: () => {
+          if (inputHandler?.isActive()) {
+            // skipScroll = false so the active caret scrolls above the virtual keyboard.
+            (inputHandler as unknown as TouchAdapterInputHandlerLike).updateCaret?.(false);
+          }
+        },
+      });
+    }
+    if (hasTouchInput) {
       installMobileTouchAdapter({
         container,
         getInputHandler: () => inputHandler as unknown as TouchAdapterInputHandlerLike | null,
         isDragSelectModeEnabled: () => mobileTouchToolbar?.isDragSelectMode() ?? false,
       });
     }
-    installMobileViewportSupport({
-      container,
-      menuBar: document.getElementById('menu-bar'),
-      getPageCount: () => wasm.pageCount,
-      getFirstPageWidth: () => {
-        if (wasm.pageCount <= 0) return null;
-        try {
-          return wasm.getPageInfo(0).width;
-        } catch {
-          return null;
-        }
-      },
-      getZoom: () => canvasView?.getViewportManager().getZoom() ?? 1.0,
-      setZoom: (zoom, anchor) => {
-        canvasView?.getViewportManager().setZoom(zoom, anchor);
-      },
-      onVirtualKeyboardShown: () => {
-        if (inputHandler?.isActive()) {
-          (inputHandler as unknown as TouchAdapterInputHandlerLike).updateCaret?.(true);
-        }
-      },
-    });
     setupEventListeners();
     setupGlobalShortcuts();
     const updateNotice = tauriRuntime && desktopPlatform !== 'android'
@@ -488,12 +509,22 @@ function setupZoomControls(): void {
 let totalSections = 1;
 
 function setupEventListeners(): void {
+  const notifyDocumentEdited = (reason: unknown, fallback: string) => {
+    const bridge = wasm as DirtyAwareBridge;
+    const wasDirty = bridge.hasUnsavedChanges?.() ?? false;
+    bridge.markDocumentDirty?.();
+    if (!wasDirty && bridge.hasUnsavedChanges?.()) {
+      sbMessage().textContent = t('hop.status.modified');
+    }
+    documentState.markDirty(typeof reason === 'string' ? reason : fallback);
+  };
+
   eventBus.on('document-changed', (reason) => {
-    documentState.markDirty(typeof reason === 'string' ? reason : 'document-changed');
+    notifyDocumentEdited(reason, 'document-changed');
   });
 
   eventBus.on('document-mutated', (reason) => {
-    documentState.markDirty(typeof reason === 'string' ? reason : 'document-mutated');
+    notifyDocumentEdited(reason, 'document-mutated');
   });
 
   eventBus.on('document-dirty-changed', (payload) => {
@@ -505,10 +536,11 @@ function setupEventListeners(): void {
       return;
     }
     const bridge = wasm as DirtyAwareBridge;
-    const wasDirty = bridge.hasUnsavedChanges?.() ?? false;
-    bridge.markDocumentDirty?.();
-    if (!wasDirty && bridge.hasUnsavedChanges?.()) {
-      sbMessage().textContent = t('hop.status.modified');
+    if (!bridge.hasUnsavedChanges?.()) {
+      bridge.markDocumentDirty?.();
+      if (bridge.hasUnsavedChanges?.()) {
+        sbMessage().textContent = t('hop.status.modified');
+      }
     }
     eventBus.emit('command-state-changed');
   });
@@ -694,7 +726,14 @@ eventBus.on('desktop-document-loaded', (payload) => {
   const p = payload as { docInfo: DocumentInfo; message: string };
   initializeDocument(p.docInfo, p.message);
 });
-eventBus.on('desktop-document-saved', () => {
+eventBus.on('desktop-document-saved', (payload) => {
+  const saved = payload as { dirty?: boolean } | undefined;
+  const bridge = wasm as DirtyAwareBridge;
+  if (saved?.dirty || bridge.hasUnsavedChanges?.()) {
+    documentState.markDirty('edited-during-save');
+    sbMessage().textContent = t('hop.status.modified');
+    return;
+  }
   documentState.markClean('save');
   sbMessage().textContent = t('hop.status.saved');
 });

@@ -17,6 +17,7 @@
     "test": "pnpm run test:upstream && pnpm run test:studio && pnpm run test:desktop && pnpm run test:quicklook:macos && pnpm run test:appimage:linux",
     "test:upstream": "node --test tests/update-upstream.test.mjs tests/rhwp-baseline.test.mjs tests/rhwp-boundary.test.mjs tests/hop-version.test.mjs tests/rhwp-wasm.test.mjs",
     "test:studio": "pnpm --filter @golbin/hop-studio-host test",
+    "test:e2e": "node --test tests/e2e/input-focus-ime.test.mjs",
     "test:desktop": "cd apps/desktop/src-tauri && cargo test",
     "test:quicklook:macos": "node scripts/test-quicklook-macos.mjs",
     "clippy:desktop": "cd apps/desktop/src-tauri && cargo clippy -- -D warnings",

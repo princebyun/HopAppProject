@@ -121,6 +121,8 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   private sourceFormat: DocumentFormat = 'hwp';
   private revision = 0;
   private dirty = false;
+  private editSequence = 0;
+  private saveInProgress = false;
   private documentOperationPending = false;
 
   async openDocumentFromDialog(): Promise<DesktopLoadPayload | null> {
@@ -386,12 +388,22 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   }
 
   markDocumentDirty(): void {
-    if (!this.docId || this.dirty) return;
+    if (!this.docId) return;
+    const wasDirty = this.dirty;
+    this.editSequence += 1;
     this.dirty = true;
-    void this.invoke<void>('mark_document_dirty', { docId: this.docId }).catch((error: unknown) => {
+    if (!wasDirty || this.saveInProgress) {
+      this.syncNativeDirtyState(this.docId, this.editSequence);
+    }
+    if (!wasDirty) {
+      this.updateDocumentTitle();
+    }
+  }
+
+  private syncNativeDirtyState(docId: string, editSequence: number): void {
+    void this.invoke<void>('mark_document_dirty', { docId, editSequence }).catch((error: unknown) => {
       console.warn('[TauriBridge] native dirty state update failed:', error);
     });
-    this.updateDocumentTitle();
   }
 
   async confirmWindowClose(): Promise<boolean> {
@@ -463,13 +475,17 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
 
   private async withStagedHwpFile<T>(
     prepare: () => Promise<string>,
-    commit: (stagedPath: string) => Promise<T>,
+    commit: (stagedPath: string, snapshotEditSequence: number) => Promise<T>,
+    trackSaveEdits = false,
   ): Promise<T> {
     const stagedPath = await prepare();
+    if (trackSaveEdits) this.saveInProgress = true;
     try {
+      const snapshotEditSequence = this.editSequence;
       await this.writeCurrentHwpToPath(stagedPath);
-      return await commit(stagedPath);
+      return await commit(stagedPath, snapshotEditSequence);
     } finally {
+      if (trackSaveEdits) this.saveInProgress = false;
       await remove(stagedPath).catch(() => undefined);
     }
   }
@@ -481,18 +497,20 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   ): Promise<DesktopSaveResult> {
     return this.withStagedHwpFile(
       () => this.invoke<string>('android_prepare_staged_hwp_save'),
-      async (stagedPath) => {
+      async (stagedPath, snapshotEditSequence) => {
         const result = await this.invoke<DesktopSaveResult>('android_save_to_uri', {
           docId,
           stagedPath,
           contentUri,
           displayName,
           expectedRevision: this.revision,
+          savedEditSequence: snapshotEditSequence,
         });
-        this.applyNativeSaveResult(result, contentUri, displayName);
+        this.applyNativeSaveResult(result, snapshotEditSequence, contentUri, displayName);
         this.requiresPasswordForSave = false;
         return result;
       },
+      true,
     );
   }
 
@@ -518,6 +536,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     this.androidDisplayName = null;
     this.androidContentWritable = false;
     this.dirty = false;
+    this.editSequence = 0;
     this.updateDocumentTitle();
   }
 
@@ -550,19 +569,21 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
 
     return this.withStagedHwpFile(
       () => this.invoke<string>('prepare_staged_hwp_save', { targetPath: finalPath }),
-      async (stagedPath) => {
+      async (stagedPath, snapshotEditSequence) => {
         const result = await this.invoke<DesktopSaveResult>('commit_staged_hwp_save', {
           docId,
           stagedPath,
           targetPath: finalPath,
           expectedRevision: this.revision,
           allowExternalOverwrite,
+          savedEditSequence: snapshotEditSequence,
         });
-        this.applyNativeSaveResult(result);
+        this.applyNativeSaveResult(result, snapshotEditSequence);
         this.requiresPasswordForSave = false;
         await this.noteFinderRecentDocument(finalPath);
         return result;
       },
+      true,
     );
   }
 
@@ -611,7 +632,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
 
     try {
       const result = await this.saveCurrentDocumentForSafety();
-      return result !== null;
+      return result !== null && !this.hasUnsavedChanges();
     } catch (error) {
       await this.showError(t('hop.save.failedTitle'), t('hop.save.failedBody', { error: String(error) }));
       return false;
@@ -725,20 +746,30 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     this.sourceFormat = sourceFormat;
     this.revision = result.revision;
     this.dirty = result.dirty;
+    this.editSequence = 0;
     this.fileName = result.fileName;
     this.updateDocumentTitle();
   }
 
   private applyNativeSaveResult(
     result: DesktopSaveResult,
+    snapshotEditSequence?: number,
     androidContentUri: string | null = null,
     androidDisplayName: string | null = null,
   ): void {
+    const editedDuringSave =
+      snapshotEditSequence !== undefined && this.editSequence > snapshotEditSequence;
+    const nativeDirty = Boolean(result.dirty);
+    const stillDirty = nativeDirty || editedDuringSave;
+    result.dirty = stillDirty;
     this.docId = result.docId;
     this.sourcePath = result.sourcePath ?? null;
     this.sourceFormat = result.format;
     this.revision = result.revision;
-    this.dirty = result.dirty;
+    this.dirty = stillDirty;
+    if (editedDuringSave && !nativeDirty && this.docId) {
+      this.syncNativeDirtyState(this.docId, this.editSequence);
+    }
     if (androidContentUri) {
       this.androidContentUri = androidContentUri;
       this.androidContentWritable = true;

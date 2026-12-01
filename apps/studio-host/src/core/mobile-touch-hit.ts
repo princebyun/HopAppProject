@@ -77,15 +77,40 @@ export interface TouchAdapterInputHandlerLike {
 export const TOUCH_HANDLE_RADIUS_PX = 24;
 export const TOUCH_BORDER_TOLERANCE_PX = 10;
 
+export interface EnhanceRendererTouchOptions {
+  shouldExpand?: () => boolean;
+}
+
+export function computeTouchBorderTolerance(
+  bboxes: unknown[],
+  baseTolerance = 4,
+): number {
+  let minHeight = Infinity;
+  for (const item of bboxes) {
+    const h = (item as { h?: unknown } | null)?.h;
+    if (typeof h === 'number' && Number.isFinite(h) && h > 0 && h < minHeight) {
+      minHeight = h;
+    }
+  }
+  if (!Number.isFinite(minHeight)) {
+    return Math.max(baseTolerance, TOUCH_BORDER_TOLERANCE_PX);
+  }
+  const safeMax = Math.floor(minHeight * 0.25);
+  return Math.min(TOUCH_BORDER_TOLERANCE_PX, Math.max(baseTolerance, safeMax));
+}
+
 export function enhanceRendererTouchTargets(
   objectRenderer: TouchAdapterInputHandlerLike['pictureObjectRenderer'],
   resizeRenderer?: TouchAdapterInputHandlerLike['tableResizeRenderer'],
+  options?: EnhanceRendererTouchOptions,
 ): void {
+  const shouldExpand = options?.shouldExpand ?? (() => true);
+
   if (objectRenderer && typeof objectRenderer.getHandleAtPoint === 'function') {
     const originalGetHandle = objectRenderer.getHandleAtPoint.bind(objectRenderer);
     objectRenderer.getHandleAtPoint = (x: number, y: number): string | null => {
       const exact = originalGetHandle(x, y);
-      if (exact) return exact;
+      if (exact || !shouldExpand()) return exact;
       const handles = objectRenderer.handles;
       if (!Array.isArray(handles) || handles.length === 0) return null;
 
@@ -109,8 +134,14 @@ export function enhanceRendererTouchTargets(
       pageX: number,
       pageY: number,
       bboxes: unknown[],
-      tolerance = TOUCH_BORDER_TOLERANCE_PX,
-    ): unknown => originalHitBorder(pageX, pageY, bboxes, Math.max(tolerance, TOUCH_BORDER_TOLERANCE_PX));
+      tolerance?: number,
+    ): unknown => {
+      if (!shouldExpand()) {
+        return originalHitBorder(pageX, pageY, bboxes, tolerance);
+      }
+      const effectiveTolerance = computeTouchBorderTolerance(bboxes, tolerance ?? 4);
+      return originalHitBorder(pageX, pageY, bboxes, effectiveTolerance);
+    };
   }
 }
 
@@ -148,7 +179,12 @@ export function shouldStartImmediateTouchDrag(
     const pageBboxes = ih.cachedCellBboxes.filter((b) => b.pageIndex === pagePt.pageIdx);
     if (
       pageBboxes.length > 0 &&
-      ih.tableResizeRenderer.hitTestBorder(pagePt.pageX, pagePt.pageY, pageBboxes, TOUCH_BORDER_TOLERANCE_PX)
+      ih.tableResizeRenderer.hitTestBorder(
+        pagePt.pageX,
+        pagePt.pageY,
+        pageBboxes,
+        computeTouchBorderTolerance(pageBboxes),
+      )
     ) {
       return true;
     }

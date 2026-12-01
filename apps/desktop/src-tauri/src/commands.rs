@@ -8,9 +8,7 @@ use hop_rhwp_adapter::DocumentCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "android")]
-use tauri::Manager;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_fs::FsExt;
 use uuid::Uuid;
 
@@ -85,12 +83,16 @@ pub fn close_document(doc_id: String, state: State<'_, AppState>) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn mark_document_dirty(doc_id: String, state: State<'_, AppState>) -> Result<(), String> {
+pub fn mark_document_dirty(
+    doc_id: String,
+    edit_sequence: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     state
         .sessions
         .lock()
         .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?
-        .mark_document_dirty(&doc_id)
+        .mark_document_dirty(&doc_id, edit_sequence)
 }
 
 #[tauri::command]
@@ -117,29 +119,35 @@ pub fn prepare_staged_hwp_pdf_export(
 }
 
 #[tauri::command]
-pub fn commit_staged_hwp_save(
+pub async fn commit_staged_hwp_save(
     app: AppHandle,
     doc_id: String,
     staged_path: String,
     target_path: String,
     expected_revision: Option<u64>,
     allow_external_overwrite: Option<bool>,
-    state: State<'_, AppState>,
+    saved_edit_sequence: Option<u64>,
 ) -> Result<SaveResult, String> {
-    let target_path = PathBuf::from(target_path);
-    let result = state
-        .sessions
-        .lock()
-        .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?
-        .commit_staged_hwp_save(
-            &doc_id,
-            PathBuf::from(staged_path),
-            target_path.clone(),
-            expected_revision,
-            allow_external_overwrite.unwrap_or(false),
-        )?;
-    let _ = recent_documents::record_document(&app, &target_path);
-    Ok(result)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let target_path = PathBuf::from(target_path);
+        let result = state
+            .sessions
+            .lock()
+            .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?
+            .commit_staged_hwp_save(
+                &doc_id,
+                PathBuf::from(staged_path),
+                target_path.clone(),
+                expected_revision,
+                allow_external_overwrite.unwrap_or(false),
+                saved_edit_sequence,
+            )?;
+        let _ = recent_documents::record_document(&app, &target_path);
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -227,16 +235,22 @@ pub(crate) fn render_preview_from_bytes(bytes: &[u8]) -> Result<String, String> 
 }
 
 #[tauri::command]
-pub fn check_external_modification(
+pub async fn check_external_modification(
+    app: AppHandle,
     doc_id: String,
     target_path: Option<String>,
-    state: State<'_, AppState>,
 ) -> Result<ExternalModificationStatus, String> {
-    state
-        .sessions
-        .lock()
-        .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?
-        .external_modification_status(&doc_id, target_path.map(PathBuf::from))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let status = state
+            .sessions
+            .lock()
+            .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?
+            .external_modification_status(&doc_id, target_path.map(PathBuf::from))?;
+        Ok(status)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -283,38 +297,45 @@ pub fn mutate_document(
 }
 
 #[tauri::command]
-pub fn export_pdf(
+pub async fn export_pdf(
     app: AppHandle,
     doc_id: String,
     target_path: String,
     page_range: Option<PageRange>,
     open_after: bool,
-    state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let job_id = Uuid::new_v4().to_string();
-
-    let mut sessions = state
-        .sessions
-        .lock()
-        .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?;
-    let session = sessions.session_mut(&doc_id)?;
-    let core = session.ensure_core_loaded()?;
-    export_pdf_from_core(&app, &job_id, core, target_path, page_range, open_after)?;
-    Ok(job_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let job_id = Uuid::new_v4().to_string();
+        let state = app.state::<AppState>();
+        let mut sessions = state
+            .sessions
+            .lock()
+            .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?;
+        let session = sessions.session_mut(&doc_id)?;
+        let core = session.ensure_core_loaded()?;
+        export_pdf_from_core(&app, &job_id, core, target_path, page_range, open_after)?;
+        Ok(job_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn export_pdf_from_hwp_path(
+pub async fn export_pdf_from_hwp_path(
     app: AppHandle,
     staged_path: String,
     target_path: String,
     page_range: Option<PageRange>,
     open_after: bool,
 ) -> Result<String, String> {
-    let job_id = Uuid::new_v4().to_string();
-    let core = load_core_from_staged_hwp(Path::new(&staged_path))?;
-    export_pdf_from_core(&app, &job_id, &core, target_path, page_range, open_after)?;
-    Ok(job_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let job_id = Uuid::new_v4().to_string();
+        let core = load_core_from_staged_hwp(Path::new(&staged_path))?;
+        export_pdf_from_core(&app, &job_id, &core, target_path, page_range, open_after)?;
+        Ok(job_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(crate) fn load_core_from_staged_hwp(staged_path: &Path) -> Result<DocumentCore, String> {
@@ -379,7 +400,6 @@ pub async fn print_webview(window: WebviewWindow) -> Result<(), String> {
 pub fn destroy_current_window(window: WebviewWindow) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
-        use tauri::Manager;
         crate::android_bridge::exit_app(window.app_handle())
     }
 
@@ -418,13 +438,19 @@ pub fn desktop_platform() -> &'static str {
 }
 
 #[tauri::command]
-pub fn list_local_fonts() -> Result<Vec<LocalFontEntry>, String> {
-    Ok(crate::font_catalog::collect_desktop_local_font_entries())
+pub async fn list_local_fonts() -> Result<Vec<LocalFontEntry>, String> {
+    tauri::async_runtime::spawn_blocking(crate::font_catalog::collect_desktop_local_font_entries)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn read_local_font(path: String) -> Result<Vec<u8>, String> {
-    crate::font_catalog::read_desktop_local_font(Path::new(&path))
+pub async fn read_local_font(path: String) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::font_catalog::read_desktop_local_font(Path::new(&path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(crate) fn allow_frontend_fs_file(app: &AppHandle, path: &Path) -> Result<(), String> {

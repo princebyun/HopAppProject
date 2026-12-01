@@ -185,20 +185,7 @@ object AndroidDocumentStorage {
     }
 
     fun copyFileToContentUri(activity: Activity, sourceFile: File, uri: Uri) {
-        val outStream = activity.contentResolver.openOutputStream(uri, "wt")
-            ?: activity.contentResolver.openOutputStream(uri, "w")
-            ?: throw IllegalStateException(
-                AndroidUiText.msg(
-                    "저장 대상 URI를 열 수 없습니다: $uri",
-                    "Cannot open target URI for writing: $uri"
-                )
-            )
-        outStream.use { out ->
-            FileInputStream(sourceFile).use { input ->
-                input.copyTo(out, DEFAULT_BUFFER_SIZE)
-            }
-            out.flush()
-        }
+        AndroidSafTransfer.copyFileToContentUri(activity, sourceFile, uri)
     }
 
     fun openUriWithExternalChooser(activity: Activity, contentUri: String, mimeType: String) {

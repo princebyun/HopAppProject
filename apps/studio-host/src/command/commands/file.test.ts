@@ -114,6 +114,26 @@ describe('file command desktop overrides', () => {
     expect(eventBus.emit).toHaveBeenCalledWith('desktop-status', '저장 완료');
   });
 
+  it('keeps modified status when edits arrived while desktop save was in progress', async () => {
+    const result = {
+      docId: 'doc-1',
+      sourcePath: '/tmp/doc.hwp',
+      format: 'hwp',
+      revision: 2,
+      dirty: true,
+      warnings: [],
+    };
+    const eventBus = { emit: vi.fn() };
+    const wasm = desktopBridge({
+      saveDocumentFromCommand: vi.fn().mockResolvedValue(result),
+    });
+
+    await command('file:save').execute(services({ wasm, eventBus }) as never);
+
+    expect(eventBus.emit).toHaveBeenCalledWith('desktop-document-saved', result);
+    expect(eventBus.emit).toHaveBeenCalledWith('desktop-status', '수정됨');
+  });
+
   it('reports desktop save failures through status and alert', async () => {
     const eventBus = { emit: vi.fn() };
     const wasm = desktopBridge({

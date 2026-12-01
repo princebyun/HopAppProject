@@ -1,3 +1,4 @@
+import { requestEditorFocusRestore } from '../host/editor-focus-guard';
 import { createToolbarPopup } from './toolbar-popup';
 
 const ENHANCED = Symbol('rhwp-custom-select');
@@ -66,11 +67,22 @@ function enhanceCustomSelect(select: HTMLSelectElement): void {
   select.setAttribute('aria-hidden', 'true');
 
   const popup = createToolbarPopup(root, trigger, menu);
+  const isToolbarSelect = select.classList.contains('sb-combo') || select.classList.contains('sb-ls-select');
 
   const commit = (option: HTMLOptionElement) => {
     if (option.disabled) return;
     select.value = option.value;
     popup.close();
+    if (isToolbarSelect) {
+      const active = document.activeElement as HTMLElement | null | undefined;
+      if (active && root.contains(active) && typeof active.blur === 'function') {
+        active.blur();
+      }
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      sync();
+      requestEditorFocusRestore(document);
+      return;
+    }
     trigger.focus();
     select.dispatchEvent(new Event('change', { bubbles: true }));
     sync();

@@ -155,6 +155,7 @@ pub async fn android_save_to_uri(
     content_uri: String,
     display_name: String,
     expected_revision: Option<u64>,
+    saved_edit_sequence: Option<u64>,
 ) -> Result<SaveResult, String> {
     #[cfg(target_os = "android")]
     {
@@ -175,7 +176,13 @@ pub async fn android_save_to_uri(
                 .sessions
                 .lock()
                 .map_err(|_| crate::ui_text::text("session.lockFailed").to_string())?
-                .finalize_android_hwp_save(&doc_id, content_uri.clone(), &bytes, core)?;
+                .finalize_android_hwp_save(
+                    &doc_id,
+                    content_uri.clone(),
+                    &bytes,
+                    core,
+                    saved_edit_sequence,
+                )?;
             let _ = recent_documents::record_document_entry(&app, content_uri.clone(), display_name);
             if let Some(svg) = preview_svg {
                 recent_documents::cache_preview_svg(&app, &content_uri, &svg);
@@ -195,6 +202,7 @@ pub async fn android_save_to_uri(
             content_uri,
             display_name,
             expected_revision,
+            saved_edit_sequence,
         );
         Err(crate::ui_text::text("android.onlyCommand").to_string())
     }

@@ -20,8 +20,10 @@ function observePopups(doc: Document): void {
     const active = activePopups.get(doc);
     if (event.key !== 'Escape' || !active) return;
     event.stopPropagation();
+    const activeElement = doc.activeElement;
+    const shouldRestoreButtonFocus = !activeElement || active.host.contains(activeElement);
     active.close();
-    active.button.focus();
+    if (shouldRestoreButtonFocus) active.button.focus();
   }, true);
 }
 

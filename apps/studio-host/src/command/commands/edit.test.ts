@@ -37,6 +37,7 @@ async function flushClipboardAction(): Promise<void> {
 
 function textSelectionServices(overrides: Record<string, unknown> = {}) {
   const inputHandler = {
+    focus: vi.fn(),
     getSelection: vi.fn(() => bodySelection),
     performDelete: vi.fn(),
   };
@@ -134,15 +135,84 @@ describe('edit command overrides', () => {
     expect(writeTextHtmlToClipboard).toHaveBeenCalledWith('cell text', 'marked:<table></table>');
   });
 
+  it('uses the nested cell-path clipboard APIs when copying inside a nested table', async () => {
+    writeTextHtmlToClipboard.mockResolvedValue(undefined);
+    const startPath = [
+      { controlIndex: 0, cellIndex: 1, cellParaIndex: 0 },
+      { controlIndex: 2, cellIndex: 4, cellParaIndex: 1 },
+    ];
+    const endPath = [
+      { controlIndex: 0, cellIndex: 1, cellParaIndex: 0 },
+      { controlIndex: 2, cellIndex: 4, cellParaIndex: 3 },
+    ];
+    const nestedSelection = {
+      start: {
+        sectionIndex: 0,
+        paragraphIndex: 2,
+        charOffset: 1,
+        parentParaIndex: 2,
+        controlIndex: 0,
+        cellIndex: 1,
+        cellParaIndex: 0,
+        cellPath: startPath,
+      },
+      end: {
+        sectionIndex: 0,
+        paragraphIndex: 2,
+        charOffset: 6,
+        parentParaIndex: 2,
+        controlIndex: 0,
+        cellIndex: 1,
+        cellParaIndex: 0,
+        cellPath: endPath,
+      },
+    };
+    const copySelectionInCellByPath = vi.fn(() => JSON.stringify({ ok: true }));
+    const exportSelectionInCellHtmlByPath = vi.fn(() => '<p>nested</p>');
+    const services = {
+      getContext: () => ({ inPictureObjectSelection: false, inTableObjectSelection: false }),
+      getInputHandler: () => ({ focus: vi.fn(), getSelection: () => nestedSelection }),
+      wasm: {
+        copySelectionInCellByPath,
+        exportSelectionInCellHtmlByPath,
+        getClipboardText: () => 'nested',
+      },
+    };
+
+    command('edit:copy')?.execute(services as never);
+    await flushClipboardAction();
+
+    expect(copySelectionInCellByPath).toHaveBeenCalledWith(
+      0, 2, JSON.stringify(startPath), 1, 1, 3, 6,
+    );
+    expect(exportSelectionInCellHtmlByPath).toHaveBeenCalledWith(
+      0, 2, JSON.stringify(startPath), 1, 1, 3, 6,
+    );
+    expect(writeTextHtmlToClipboard).toHaveBeenCalledWith('nested', 'marked:<p>nested</p>');
+  });
+
+  it('aborts cut without deleting when WASM copy reports ok: false', async () => {
+    const { services, inputHandler, wasm } = textSelectionServices();
+    wasm.copySelection.mockReturnValue(JSON.stringify({ ok: false, error: 'range invalid' }));
+
+    command('edit:cut')?.execute(services as never);
+    await flushClipboardAction();
+
+    expect(writeTextHtmlToClipboard).not.toHaveBeenCalled();
+    expect(inputHandler.performDelete).not.toHaveBeenCalled();
+  });
+
   it('deletes a cut selection only after clipboard writing succeeds', async () => {
     writeTextHtmlToClipboard.mockResolvedValue(undefined);
     const { services, inputHandler } = textSelectionServices();
 
     command('edit:cut')?.execute(services as never);
     expect(inputHandler.performDelete).not.toHaveBeenCalled();
+    expect(inputHandler.focus).toHaveBeenCalledTimes(1);
     await flushClipboardAction();
 
     expect(inputHandler.performDelete).toHaveBeenCalledOnce();
+    expect(inputHandler.focus).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the selection when clipboard writing fails', async () => {
@@ -210,6 +280,23 @@ describe('edit command overrides', () => {
     await flushClipboardAction();
 
     expect(warning).toHaveBeenCalledWith('[edit:paste] 붙이기 실패:', error);
+  });
+
+  it('restores editor focus on copy and object clipboard actions', async () => {
+    writeTextHtmlToClipboard.mockResolvedValue(undefined);
+    const { services, inputHandler } = textSelectionServices();
+
+    command('edit:copy')?.execute(services as never);
+    await flushClipboardAction();
+    expect(inputHandler.focus).toHaveBeenCalled();
+
+    const objectFocus = vi.fn();
+    const objectServices = {
+      getContext: () => ({ inPictureObjectSelection: true, inTableObjectSelection: false }),
+      getInputHandler: () => ({ focus: objectFocus, performCopy: vi.fn(), performCut: vi.fn() }),
+    };
+    command('edit:cut')?.execute(objectServices as never);
+    expect(objectFocus).toHaveBeenCalledOnce();
   });
 
   it('keeps unrelated upstream edit commands available', () => {

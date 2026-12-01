@@ -422,7 +422,7 @@ describe('TauriBridge', () => {
 
     bridge.markDocumentDirty();
     await vi.waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('mark_document_dirty', { docId: 'doc-1' });
+      expect(invokeMock).toHaveBeenCalledWith('mark_document_dirty', { docId: 'doc-1', editSequence: 1 });
     });
 
     expect(bridge.hasUnsavedChanges()).toBe(true);
@@ -515,6 +515,7 @@ describe('TauriBridge', () => {
           targetPath: '/tmp/report.hwp',
           expectedRevision: 5,
           allowExternalOverwrite: false,
+          savedEditSequence: 0,
         });
         return {
           docId: 'doc-1',
@@ -768,6 +769,85 @@ describe('TauriBridge', () => {
     expect(handle.close).toHaveBeenCalled();
     expect(removeMock).toHaveBeenCalledWith('/tmp/source.hwp.hop-save-deadbeef.tmp');
   });
+
+  it('keeps the document dirty and syncs native state when edited during an in-flight desktop save', async () => {
+    const bridge = new TauriBridge();
+    applyOpenResult(bridge, nativeOpenResult({ docId: 'doc-save-race', sourcePath: '/tmp/race.hwp' }));
+    fsOpenMock.mockResolvedValue(writeHandle());
+
+    let resolveCommit!: (value: unknown) => void;
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'mark_document_dirty') return undefined;
+      if (command === 'check_external_modification') return { changed: false };
+      if (command === 'prepare_staged_hwp_save') return '/tmp/race.hwp.tmp';
+      if (command === 'commit_staged_hwp_save') {
+        return new Promise((resolve) => { resolveCommit = resolve; });
+      }
+      if (command === 'note_finder_recent_document') return undefined;
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    bridge.markDocumentDirty();
+    const saving = bridge.saveDocumentFromCommand();
+    await vi.waitFor(() => expect(resolveCommit).toBeTypeOf('function'));
+
+    bridge.markDocumentDirty();
+    expect(invokeMock).toHaveBeenCalledWith('mark_document_dirty', {
+      docId: 'doc-save-race',
+      editSequence: 2,
+    });
+
+    resolveCommit({
+      docId: 'doc-save-race',
+      sourcePath: '/tmp/race.hwp',
+      format: 'hwp',
+      revision: 2,
+      dirty: false,
+      warnings: [],
+    });
+
+    const saved = await saving;
+    expect(saved?.dirty).toBe(true);
+    expect(bridge.hasUnsavedChanges()).toBe(true);
+    expect(document.title).toBe('• race.hwp - HOP');
+  });
+
+  it('aborts window close when the user edits the document during a close safety save', async () => {
+    const bridge = new TauriBridge();
+    applyOpenResult(bridge, nativeOpenResult({ docId: 'doc-close-race', sourcePath: '/tmp/close.hwp' }));
+    fsOpenMock.mockResolvedValue(writeHandle());
+    messageMock.mockResolvedValue('저장');
+
+    let resolveCommit!: (value: unknown) => void;
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'mark_document_dirty') return undefined;
+      if (command === 'check_external_modification') return { changed: false };
+      if (command === 'prepare_staged_hwp_save') return '/tmp/close.hwp.tmp';
+      if (command === 'commit_staged_hwp_save') {
+        return new Promise((resolve) => { resolveCommit = resolve; });
+      }
+      if (command === 'note_finder_recent_document' || command === 'close_document') return undefined;
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    bridge.markDocumentDirty();
+    const closing = bridge.confirmWindowClose();
+    await vi.waitFor(() => expect(resolveCommit).toBeTypeOf('function'));
+
+    bridge.markDocumentDirty();
+    resolveCommit({
+      docId: 'doc-close-race',
+      sourcePath: '/tmp/close.hwp',
+      format: 'hwp',
+      revision: 2,
+      dirty: true,
+      warnings: [],
+    });
+
+    expect(await closing).toBe(false);
+    expect(bridge.hasUnsavedChanges()).toBe(true);
+    expect(invokeMock).not.toHaveBeenCalledWith('close_document', expect.anything());
+  });
 });
 
 describe('TauriBridge on Android', () => {
@@ -838,7 +918,7 @@ describe('TauriBridge on Android', () => {
 
     bridge.markDocumentDirty();
     await vi.waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('mark_document_dirty', { docId: 'android-doc-1' });
+      expect(invokeMock).toHaveBeenCalledWith('mark_document_dirty', { docId: 'android-doc-1', editSequence: 1 });
     });
     const saved = await bridge.saveDocumentFromCommand();
     expect(saved?.revision).toBe(2);
@@ -848,6 +928,7 @@ describe('TauriBridge on Android', () => {
       contentUri: 'content://media/external/file/42',
       displayName: '보고서.hwp',
       expectedRevision: 1,
+      savedEditSequence: 1,
     });
     expect(bridge.fileName).toBe('보고서.hwp');
 
@@ -915,7 +996,55 @@ describe('TauriBridge on Android', () => {
       contentUri: 'content://com.android.externalstorage.documents/document/primary%3A공유문서.hwp',
       displayName: '공유문서.hwp',
       expectedRevision: 1,
+      savedEditSequence: 0,
     });
+  });
+
+  it('keeps Android documents dirty when edited during an in-flight SAF save', async () => {
+    const bridge = new TauriBridge();
+    fsOpenMock.mockResolvedValueOnce(readHandle([10, 20, 30])).mockResolvedValue(writeHandle());
+    let resolveAndroidSave!: (value: unknown) => void;
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'prepare_document_open') return undefined;
+      if (command === 'open_document_tracking') {
+        return nativeOpenResult({
+          docId: 'android-race-1',
+          fileName: '모바일.hwp',
+          sourcePath: '/cache/android-race.hwp',
+        });
+      }
+      if (command === 'android_record_recent_document' || command === 'mark_document_dirty') return undefined;
+      if (command === 'android_prepare_staged_hwp_save') return '/cache/save-race.tmp';
+      if (command === 'android_save_to_uri') {
+        return new Promise((resolve) => { resolveAndroidSave = resolve; });
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+
+    await bridge.openPickedAndroidDocument({
+      cachePath: '/cache/android-race.hwp',
+      contentUri: 'content://media/external/file/77',
+      fileName: '모바일.hwp',
+      writable: true,
+    });
+
+    bridge.markDocumentDirty();
+    const saving = bridge.saveDocumentFromCommand();
+    await vi.waitFor(() => expect(resolveAndroidSave).toBeTypeOf('function'));
+
+    bridge.markDocumentDirty();
+    resolveAndroidSave({
+      docId: 'android-race-1',
+      sourcePath: 'content://media/external/file/77',
+      format: 'hwp',
+      revision: 2,
+      dirty: false,
+      warnings: [],
+    });
+
+    const saved = await saving;
+    expect(saved?.dirty).toBe(true);
+    expect(bridge.hasUnsavedChanges()).toBe(true);
   });
 });
 
